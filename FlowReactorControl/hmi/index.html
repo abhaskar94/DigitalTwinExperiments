@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>R-101 flow reactor · Overview</title>
+<link rel="stylesheet" href="/hmi/style.css">
+</head>
+<body class="fit">
+<header class="top" id="top"></header>
+<main class="fit">
+  <section class="card process" id="process" aria-label="Process graphic"></section>
+
+  <div class="row3">
+    <section class="card" aria-labelledby="fp-h">
+      <header><h2 id="fp-h">Setpoints</h2><span class="hint">Type a value, Enter to apply, Esc to cancel</span></header>
+      <div class="body" id="fp"></div>
+    </section>
+
+    <section class="card" aria-labelledby="mode-h">
+      <header><h2 id="mode-h">Control mode</h2></header>
+      <div class="body">
+        <div class="modes" id="modes"></div>
+        <p class="note" id="mode-note">In Local, your setpoints go straight to the pump and circulator.</p>
+        <div class="group-title">Test scenarios</div>
+        <div class="scn">
+          <button class="btn" data-scn="feed_dip" title="Feed concentration falls 6% now and recovers after 2 hours of plant time">Feed dip −6%, 2 h</button>
+          <button class="btn" data-scn="activity_drift" title="Reagent activity falls 10% over one hour of plant time and stays there">Activity drift −10%</button>
+          <button class="btn" data-scn="cancel" id="scn-cancel" title="Cancel the scenario steps still to come (the plant keeps its current values)">Cancel</button>
+        </div>
+        <p class="note" id="scn-note">No scenario running.</p>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="cqa-h">
+      <header><h2 id="cqa-h">Quality (CQAs)</h2><span class="hint">FTIR AT-101, last 30 min</span>
+        <a class="right btn small" href="/trends">All trends</a></header>
+      <div class="body" id="cqas"></div>
+    </section>
+  </div>
+</main>
+
+<script type="module">
+import { buildHeader, connect, post, fmt, clock } from "/hmi/common.js";
+import { processSVG, updateProcess } from "/hmi/process.js";
+import { sparkline } from "/hmi/chart.js";
+import { faceplates } from "/hmi/faceplates.js";
+
+buildHeader("overview");
+document.getElementById("process").innerHTML = processSVG();
+
+// ---- setpoint rows ----------------------------------------------------
+const fp = faceplates(document.getElementById("fp"));
+let focusBound = false;
+function bindFocus() {
+  document.querySelectorAll("[data-focus]").forEach(g => g.addEventListener("click", () => {
+    const i = document.getElementById("o-" + g.dataset.focus); i.focus(); i.select();
+  }));
+  focusBound = true;
+}
+
+// ---- modes ------------------------------------------------------------
+const MODES = [
+  { id: "local", t: "Local", d: "You set the setpoints" },
+  { id: "supervisory", t: "Supervisory", d: "MPC or NMPC sets them" },
+  { id: "rl", t: "RL", d: "A reinforcement-learning policy sets them" },
+];
+const modesEl = document.getElementById("modes"), modeNote = document.getElementById("mode-note");
+modesEl.innerHTML = MODES.map(m => `<button class="mode" data-mode="${m.id}" aria-pressed="false" title="${m.d}">
+  <span class="t">${m.t}</span><span class="d">${m.d}</span><span class="state"></span></button>`).join("");
+modesEl.querySelectorAll(".mode").forEach(b => b.onclick = async () => {
+  try { await post("/api/mode", { mode: b.dataset.mode }); modeNote.className = "note"; modeNote.textContent = "In Local, your setpoints go straight to the pump and circulator."; }
+  catch (e) { modeNote.className = "note err"; modeNote.textContent = e.message; }
+});
+function updateModes(s) {
+  modesEl.querySelectorAll(".mode").forEach(b => {
+    const on = b.dataset.mode === s.mode;
+    b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on));
+    b.querySelector(".state").textContent = on ? "Active" : "Not connected";
+  });
+  document.getElementById("h-mode").textContent = MODES.find(m => m.id === s.mode).t;
+}
+
+// ---- scenarios --------------------------------------------------------
+document.querySelectorAll("[data-scn]").forEach(b => b.onclick = async () => {
+  try { await post("/api/scenario", { name: b.dataset.scn }); } catch (e) { document.getElementById("scn-note").textContent = e.message; }
+});
+function updateSim(s) {
+  const n = document.getElementById("scn-note");
+  if (s.next_event) n.textContent = `${s.message ? s.message + ". " : ""}Next: ${s.next_event.note.toLowerCase()} at ${clock(s.next_event.t)}.`;
+  else n.textContent = s.message ? `Last: ${s.message.toLowerCase()}.` : "No scenario running.";
+  document.getElementById("scn-cancel").disabled = !s.events_pending;
+}
+
+// ---- CQAs -------------------------------------------------------------
+const cqaEl = document.getElementById("cqas");
+const STATUS = { ok: "✓ In spec", near: "! Near limit", out: "✕ Out of spec" };
+const limText = c => [c.lo !== null ? `min ${c.lo}` : "", c.hi !== null ? `max ${c.hi}` : ""].filter(Boolean).join(", ");
+let cqaBuilt = false;
+function updateCQAs(s) {
+  if (!cqaBuilt) {
+    cqaEl.innerHTML = s.cqas.map(c => `<div class="cqa" data-k="${c.key}">
+      <div class="info"><div class="nm">${c.name}<span class="tg">${c.tag}</span></div>
+        <div><span class="val num"></span><span class="chip"></span><span class="lim">${limText(c)}</span></div></div>
+      <canvas aria-label="${c.name}, last 30 minutes"></canvas></div>`).join("");
+    cqaBuilt = true;
+  }
+  for (const c of s.cqas) {
+    const el = cqaEl.querySelector(`[data-k="${c.key}"]`);
+    el.className = "cqa " + c.status;
+    el.querySelector(".val").innerHTML = `${fmt(c.value, 3)}<small>${c.unit}</small>`;
+    const chip = el.querySelector(".chip"); chip.className = "chip " + c.status; chip.textContent = STATUS[c.status];
+    sparkline(el.querySelector("canvas"), c.spark, { lo: c.lo, hi: c.hi, target: c.target, status: c.status });
+  }
+}
+
+document.addEventListener("plant-reset", () => fp.reset());
+connect(s => {
+  fp.update(s); if (!focusBound) bindFocus();
+  updateProcess(s); updateModes(s); updateSim(s); updateCQAs(s);
+});
+</script>
+</body>
+</html>

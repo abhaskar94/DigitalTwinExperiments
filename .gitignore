@@ -1,0 +1,11 @@
+# Private working notes (kept locally, not published)
+**/CLAUDE.md
+**/STATUS.md
+**/.claude/
+# Generated and scratch files
+__pycache__/
+*.pyc
+**/logs/
+**/studies/out/
+FlowReactorControl/studies/ss_map.py
+FlowReactorControl/studies/linear_vs_nmpc.py

@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>R-101 flow reactor · Trends</title>
+<link rel="stylesheet" href="/hmi/style.css">
+<style>
+  .row-dist { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 960px) { .row-dist { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body class="fit">
+<header class="top" id="top"></header>
+<main class="fit">
+  <div class="card" style="padding:10px 16px">
+    <div class="toolbar">
+      <span style="color:var(--muted)">Window</span>
+      <div class="seg" role="group" aria-label="Time window" id="win"></div>
+      <label class="check"><input type="checkbox" id="truth"> Show true values (dashed: the real outlet, without analyser delay or noise)</label>
+      <span class="spacer"></span>
+      <span class="note trends-hint" style="margin:0">Hover a chart to read every chart at that moment · times are plant time</span>
+      <button class="btn" id="csv" title="Download the history in this window as a CSV file">Download CSV</button>
+    </div>
+  </div>
+  <div class="split">
+    <aside class="card side" aria-labelledby="sp-h">
+      <header><h2 id="sp-h">Step changes</h2><span class="hint">Type and Enter, or click a step</span></header>
+      <div class="body" id="fp"></div>
+    </aside>
+    <div class="charts">
+      <div class="trend-grid" id="grid"></div>
+      <div class="row-dist" id="dist"></div>
+    </div>
+  </div>
+</main>
+
+<script type="module">
+import { buildHeader, connect, fmt, clock } from "/hmi/common.js";
+import { lineChart, SERIES } from "/hmi/chart.js";
+import { faceplates } from "/hmi/faceplates.js";
+
+buildHeader("trends");
+const WINDOWS = [[600, "10 min"], [1800, "30 min"], [3600, "1 h"], [4 * 3600, "4 h"], [12 * 3600, "12 h"], [0, "All"]];
+let windowS = +(localStorage.getItem("r101-window") ?? 600), data = null, hoverT = null;
+const showTruth = document.getElementById("truth");
+
+const CHARTS = [
+  { id: "b", title: "Product B", sub: "FTIR AT-101", unit: "mol/L", d: 3, where: "grid",
+    series: [{ k: "B_meas", label: "B measured", c: 0 }, { k: "B_true", label: "B true", c: 0, truth: true }],
+    limits: [{ y: 1.38, label: "Low spec 1.38" }, { y: 1.43, label: "Target 1.43", color: "#9aa8bf" }] },
+  { id: "imp", title: "Residual A and impurities", sub: "FTIR AT-101", unit: "mol/L", d: 3, where: "grid",
+    series: [{ k: "A_meas", label: "Residual A", c: 0 }, { k: "C_meas", label: "Impurity C", c: 1 }, { k: "D_meas", label: "Impurity D", c: 2 },
+             { k: "A_true", label: "A true", c: 0, truth: true }, { k: "C_true", label: "C true", c: 1, truth: true }, { k: "D_true", label: "D true", c: 2, truth: true }],
+    limits: [{ y: 1.6, label: "A max 1.60", color: SERIES[0] }, { y: 1.4, label: "C max 1.40", color: SERIES[1] }, { y: 0.6, label: "D max 0.60", color: SERIES[2] }] },
+  { id: "temp", title: "Temperatures", sub: "TT-101 bath, TT-102 outlet", unit: "°C", d: 1, where: "grid", minSpan: 2,
+    series: [{ k: "bath_sp", label: "Bath setpoint", c: 3, dash: [6, 4] }, { k: "bath", label: "Bath TT-101", c: 0 }, { k: "T_out_meas", label: "Outlet TT-102", c: 1 },
+             { k: "T_max", label: "Peak in coil (model)", c: 2 }] },
+  { id: "flow", title: "Feed pump", sub: "FT-101", unit: "mL/min", d: 1, where: "grid", minSpan: 2,
+    series: [{ k: "pump_sp", label: "Setpoint", c: 3, dash: [6, 4] }, { k: "flow", label: "Flow FT-101", c: 0 }] },
+  { id: "ca0", title: "Feed A concentration", sub: "disturbance", unit: "mol/L", d: 2, where: "dist", minSpan: 0.2,
+    series: [{ k: "CA0", label: "Feed A", c: 0 }] },
+  { id: "act", title: "Reagent activity", sub: "disturbance", unit: "×", d: 3, where: "dist", minSpan: 0.05,
+    series: [{ k: "act", label: "Activity", c: 0 }] },
+  { id: "tin", title: "Feed temperature", sub: "disturbance", unit: "°C", d: 1, where: "dist", minSpan: 2,
+    series: [{ k: "Tin", label: "Feed temperature", c: 0 }] },
+];
+
+for (const ch of CHARTS) {
+  const el = document.createElement("section");
+  el.className = "card trend";
+  el.innerHTML = `<header><h2>${ch.title}</h2><span class="hint">${ch.sub} · ${ch.unit}</span></header>
+    <div class="legend" aria-live="off"></div><div class="cw"><canvas aria-label="${ch.title} trend"></canvas></div>`;
+  document.getElementById(ch.where).appendChild(el);
+  ch.canvas = el.querySelector("canvas"); ch.legend = el.querySelector(".legend");
+  ch.canvas.addEventListener("mousemove", e => {
+    if (!ch.geo) return;
+    const x = e.clientX - ch.canvas.getBoundingClientRect().left;
+    hoverT = ch.geo.inPlot(x) ? ch.geo.toT(x) : null; draw();
+  });
+  ch.canvas.addEventListener("mouseleave", () => { hoverT = null; draw(); });
+}
+
+function draw() {
+  if (!data) return;
+  const D = data.data, t = D.t;
+  for (const ch of CHARTS) {
+    const ss = ch.series.filter(s => !s.truth || showTruth.checked);
+    ch.geo = lineChart(ch.canvas, {
+      t, hoverT, limits: ch.limits, minSpan: ch.minSpan, events: data.events, eventLabels: ch.where === "grid", x0: windowS ? data.t_end - windowS : null, x1: data.t_end,
+      series: ss.map(s => ({ label: s.label, y: D[s.k], color: SERIES[s.c], dash: s.truth ? [2, 3] : s.dash, width: s.truth ? 1.5 : 2 })),
+    });
+    const i = ch.geo && ch.geo.idx !== null ? ch.geo.idx : t.length - 1;
+    const when = ch.geo && ch.geo.idx !== null ? `at ${clock(t[i])}` : "now";
+    ch.legend.innerHTML = ss.map(s => `<span><span class="sw" style="background:${SERIES[s.c]};${s.truth || s.dash ? "height:0;border-top:2px dashed " + SERIES[s.c] + ";background:none" : ""}"></span>${s.label}<span class="lv">${i >= 0 ? fmt(D[s.k][i], ch.d) : "—"}</span></span>`).join("")
+      + `<span style="margin-left:auto">${when}</span>`;
+  }
+}
+
+const win = document.getElementById("win");
+function renderWin() {
+  win.innerHTML = WINDOWS.map(([v, l]) => `<button data-v="${v}" class="${v === windowS ? "on" : ""}" aria-pressed="${v === windowS}">${l}</button>`).join("");
+  win.querySelectorAll("button").forEach(b => b.onclick = () => { windowS = +b.dataset.v; localStorage.setItem("r101-window", windowS); renderWin(); load(); });
+}
+renderWin();
+showTruth.onchange = draw;
+
+async function load() {
+  const r = await fetch(`/api/history?window=${windowS}`);
+  data = await r.json();
+  draw();
+}
+document.getElementById("csv").onclick = () => {
+  if (!data) return;
+  const cols = data.cols, rows = [cols.join(",")];
+  for (let i = 0; i < data.data.t.length; i++) rows.push(cols.map(c => data.data[c][i]).join(","));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([rows.join("\n")], { type: "text/csv" }));
+  a.download = `r101-history-${clock(data.t_end).replace(/:/g, "")}.csv`;
+  a.click(); URL.revokeObjectURL(a.href);
+};
+window.addEventListener("resize", draw);
+const fp = faceplates(document.getElementById("fp"), { stack: true, onWrite: () => setTimeout(load, 400) });
+document.addEventListener("plant-reset", () => { fp.reset(); load(); });
+load();
+setInterval(load, 1000);
+connect(s => { document.getElementById("h-mode").textContent = "Local"; fp.update(s); });
+</script>
+</body>
+</html>
