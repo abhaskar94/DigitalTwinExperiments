@@ -10,7 +10,7 @@ from sim.describe import model_info
 HMI_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hmi")
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png"}
-PAGES = {"/": "index.html", "/trends": "trends.html"}
+PAGES = {"/": "index.html", "/overview": "index.html", "/trends": "trends.html"}
 
 
 def make_handler(system):
@@ -54,7 +54,10 @@ def make_handler(system):
                 return self._json(system.snapshot())
             if url.path == "/api/history":
                 window = float(q.get("window", ["3600"])[0])
-                return self._json(system.history(window=window))
+                points = int(q.get("points", ["1500"])[0])   # 0 = every stored row (CSV download)
+                end = q.get("end", [None])[0]               # plant seconds; omitted = now (live)
+                return self._json(system.history(window=window, max_points=points,
+                                                 end=float(end) if end not in (None, "") else None))
             if url.path == "/api/model":
                 return self._json(model_info())
             if url.path == "/api/stream":
@@ -80,6 +83,8 @@ def make_handler(system):
             url = urlparse(self.path)
             try:
                 n = int(self.headers.get("Content-Length", 0))
+                if n > 100_000:
+                    return self._json({"error": "Request is too large."}, 413)
                 body = json.loads(self.rfile.read(n) or b"{}")
             except (ValueError, json.JSONDecodeError):
                 return self._json({"error": "The request wasn't valid JSON"}, 400)
@@ -103,9 +108,8 @@ def make_handler(system):
                     system.acknowledge(body.get("id"))
                     return self._json({"ok": True})
                 if url.path == "/api/mode":
-                    if body.get("mode") == "local":
-                        return self._json({"ok": True})
-                    return self._json({"error": "No controller is connected yet. Supervisory and RL modes arrive with the controller apps."}, 409)
+                    system.set_mode(body.get("mode"))
+                    return self._json({"ok": True})
             except ValueError as e:
                 return self._json({"error": str(e)}, 400)
             self._json({"error": "Not found"}, 404)

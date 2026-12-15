@@ -32,6 +32,9 @@ CQAS = [
 NEAR = 0.03          # "near limit" band, fraction of the limit
 TT102_HIGH = 145.0
 
+WATCHDOG_S = 15.0     # Remote falls back to Local when a client that was heartbeating stops for this long (wall seconds)
+SP_FIELDS = ("pump_sp", "bath_sp")
+
 HIST_COLS = ["t", "pump_sp", "bath_sp", "CA0", "Tin", "act", "flow", "bath", "T_out_meas",
              "A_meas", "B_meas", "C_meas", "D_meas", "A_true", "B_true", "C_true", "D_true", "T_out_true", "T_max"]
 
@@ -44,6 +47,10 @@ class System:
         self.paused = False
         self.events = []             # scheduled disturbance changes: (t, field, value, note)
         self.message = ""
+        self.mode = "local"          # local: only the HMI writes the setpoints; remote: an OPC UA client does
+        self.mode_note = ""
+        self.client = {"name": "", "hb": None, "closed_loop": False}
+        self.opcua_endpoint = None
         self._reset_plant()
         self._stop = False
         self._wall_rate = 0.0
@@ -52,6 +59,7 @@ class System:
     # ---- lifecycle ----------------------------------------------------
     def _reset_plant(self):
         self.plant = Plant(seed=self.seed, **DEFAULTS)
+        self.epoch0 = float(math.floor(time.time()))   # plant clock: wall time at reset, then runs at sim speed
         self.hist = deque(maxlen=HIST_ROWS)
         self.alarms = {}             # id -> {id, text, severity, since, acked}
         self.events = []
@@ -72,6 +80,7 @@ class System:
             wall = now - last
             last = now
             with self.lock:
+                self._watchdog()
                 if self.paused:
                     owed = 0.0
                     continue
@@ -89,9 +98,12 @@ class System:
                     self._meas = self.plant.measurements()
 
     # ---- operator actions ---------------------------------------------
-    def write(self, field, value):
+    def write(self, field, value, source="hmi"):
+        """source: "hmi" (the operator) or "opcua" (an external client: setpoints only, and only in Remote)."""
         if field not in WRITABLE:
             raise ValueError(f"{field} can't be written")
+        if source == "opcua" and field not in SP_FIELDS:
+            raise PermissionError(f"{WRITABLE[field][0]} is set on the HMI only")
         label, unit, lo, hi = WRITABLE[field]
         try:
             v = float(value)
@@ -100,13 +112,68 @@ class System:
         if not math.isfinite(v) or v < lo or v > hi:
             raise ValueError(f"{label} must be between {lo:g} and {hi:g} {unit}")
         with self.lock:
+            if field in SP_FIELDS and source == "opcua" and self.mode != "remote":
+                raise PermissionError("The plant is in Local mode: the operator holds the setpoints")
+            if field in SP_FIELDS and source == "hmi" and self.mode == "remote":
+                who = self.client["name"] or "an OPC UA client"
+                raise ValueError(f"Remote mode: {who} holds the pump and bath setpoints. "
+                                 "Switch Control mode to Local to set them here.")
             old = getattr(self.plant, field)
             if field in ("pump_sp", "bath_sp"):
                 self.plant.set_inputs(**{field: v})
             else:
                 self.plant.set_disturbances(**{field: v})
-            self.log.append((self.plant.t, f"{SHORT[field]} {old:g} → {v:g}"))
+            by = f" ({self.client['name'] or 'OPC UA'})" if source == "opcua" else ""
+            self.log.append((self.plant.t, f"{SHORT[field]} {old:g} → {v:g}{by}"))
         return v
+
+    # ---- Local / Remote -----------------------------------------------
+    def set_mode(self, mode):
+        if mode not in ("local", "remote"):
+            raise ValueError("Mode must be local or remote")
+        with self.lock:
+            if mode != self.mode:
+                self.mode = mode
+                self.mode_note = ""
+                self.client["hb"] = None      # the watchdog starts again with the next heartbeat
+                self.log.append((self.plant.t, "Control mode Remote" if mode == "remote" else "Control mode Local"))
+
+    def client_update(self, name=None, heartbeat=False, closed_loop=None):
+        with self.lock:
+            if name is not None:
+                self.client["name"] = str(name)[:60]
+            if heartbeat:
+                self.client["hb"] = time.monotonic()
+            if closed_loop is not None:
+                self.client["closed_loop"] = bool(closed_loop)
+
+    def client_active(self):
+        hb = self.client["hb"]
+        return hb is not None and time.monotonic() - hb < WATCHDOG_S
+
+    def _watchdog(self):
+        if self.mode == "remote" and self.client["hb"] is not None and not self.client_active():
+            who = self.client["name"] or "The OPC UA client"
+            self.mode = "local"
+            self.client["hb"] = None
+            self.client["closed_loop"] = False
+            self.mode_note = f"{who} stopped responding, so the plant went back to Local. The setpoints stay where they were."
+            self.log.append((self.plant.t, "Remote client lost: back to Local"))
+
+    def remote_state(self):
+        active = self.client_active()
+        return {"client": self.client["name"], "active": active,
+                "closed_loop": bool(self.mode == "remote" and active and self.client["closed_loop"]),
+                "note": self.mode_note, "endpoint": self.opcua_endpoint}
+
+    def opc_values(self):
+        """Everything the OPC UA server publishes, read under the lock in one go."""
+        with self.lock:
+            p, m, tr = self.plant, self._meas, self.plant.truth()
+            return {"t": p.t, "epoch0": self.epoch0, "speed": self.speed, "paused": self.paused, "mode": self.mode,
+                    "inputs": {"pump_sp": p.pump_sp, "bath_sp": p.bath_sp, "CA0": p.CA0, "Tin": p.Tin, "act": p.act},
+                    "meas": dict(m), "truth": dict(tr), "client_active": self.client_active(),
+                    "closed_loop": self.remote_state()["closed_loop"]}
 
     def set_speed(self, speed):
         if int(speed) not in SPEEDS:
@@ -212,7 +279,7 @@ class System:
                              "spark_t": [round(r[0], 1) for r in rows]})
             nxt = self.events[0] if self.events else None
             return {
-                "t": p.t, "speed": self.speed, "speeds": SPEEDS, "paused": self.paused, "mode": "local",
+                "t": p.t, "epoch0": self.epoch0, "speed": self.speed, "speeds": SPEEDS, "paused": self.paused, "mode": self.mode, "remote": self.remote_state(),
                 "inputs": {"pump_sp": p.pump_sp, "bath_sp": p.bath_sp, "CA0": p.CA0, "Tin": p.Tin, "act": p.act},
                 "limits": {k: {"label": v[0], "unit": v[1], "lo": v[2], "hi": v[3]} for k, v in WRITABLE.items()},
                 "meas": m, "truth": tr, "cqas": cqas,
@@ -227,12 +294,16 @@ class System:
                 "profile": {k: [round(float(v), 4) for v in p.x[:, i]] for i, k in enumerate(("A", "B", "C", "D", "T"))},
             }
 
-    def history(self, window=3600, max_points=1500):
+    def history(self, window=3600, max_points=1500, end=None):
+        """Rows in [end - window, end]; end defaults to now (live), window 0 means everything."""
         with self.lock:
             t_end = self.plant.t
-            rows = [r for r in self.hist if window <= 0 or r[0] >= t_end - window]
-            log = [e for e in self.log if window <= 0 or e[0] >= t_end - window]
-        step = max(1, math.ceil(len(rows) / max_points))
+            t_first = self.hist[0][0] if self.hist else 0.0
+            hi = t_end if end is None else min(float(end), t_end)
+            lo = -1e18 if window <= 0 else hi - window
+            rows = [r for r in self.hist if lo <= r[0] <= hi]
+            log = [e for e in self.log if lo <= e[0] <= hi]
+        step = max(1, math.ceil(len(rows) / max_points)) if max_points else 1
         rows = rows[::step]
-        return {"cols": HIST_COLS, "t_end": t_end, "events": log,
+        return {"cols": HIST_COLS, "t_end": t_end, "view_end": hi, "t_first": t_first, "epoch0": self.epoch0, "every_s": HIST_EVERY_S * step, "events": log,
                 "data": {c: [round(r[i], 5) for r in rows] for i, c in enumerate(HIST_COLS)}}

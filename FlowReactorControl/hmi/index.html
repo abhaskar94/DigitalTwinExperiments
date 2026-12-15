@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>R-101 flow reactor · Overview</title>
+<script>document.documentElement.dataset.theme=(()=>{try{return localStorage.getItem("hmi-theme")||"dark"}catch(e){return "dark"}})()</script>
 <link rel="stylesheet" href="/hmi/style.css">
 </head>
 <body class="fit">
@@ -21,7 +22,7 @@
       <header><h2 id="mode-h">Control mode</h2></header>
       <div class="body">
         <div class="modes" id="modes"></div>
-        <p class="note" id="mode-note">In Local, your setpoints go straight to the pump and circulator.</p>
+        <p class="note" id="mode-note"></p>
         <div class="group-title">Test scenarios</div>
         <div class="scn">
           <button class="btn" data-scn="feed_dip" title="Feed concentration falls 6% now and recovers after 2 hours of plant time">Feed dip −6%, 2 h</button>
@@ -41,7 +42,7 @@
 </main>
 
 <script type="module">
-import { buildHeader, connect, post, fmt, clock } from "/hmi/common.js";
+import { buildHeader, connect, post, fmt, clock, tod, loopState } from "/hmi/common.js";
 import { processSVG, updateProcess } from "/hmi/process.js";
 import { sparkline } from "/hmi/chart.js";
 import { faceplates } from "/hmi/faceplates.js";
@@ -61,24 +62,28 @@ function bindFocus() {
 
 // ---- modes ------------------------------------------------------------
 const MODES = [
-  { id: "local", t: "Local", d: "You set the setpoints" },
-  { id: "supervisory", t: "Supervisory", d: "MPC or NMPC sets them" },
-  { id: "rl", t: "RL", d: "A reinforcement-learning policy sets them" },
+  { id: "local", t: "Local", d: "You set the pump and bath setpoints" },
+  { id: "remote", t: "Remote", d: "An OPC UA client sets them" },
 ];
 const modesEl = document.getElementById("modes"), modeNote = document.getElementById("mode-note");
 modesEl.innerHTML = MODES.map(m => `<button class="mode" data-mode="${m.id}" aria-pressed="false" title="${m.d}">
   <span class="t">${m.t}</span><span class="d">${m.d}</span><span class="state"></span></button>`).join("");
 modesEl.querySelectorAll(".mode").forEach(b => b.onclick = async () => {
-  try { await post("/api/mode", { mode: b.dataset.mode }); modeNote.className = "note"; modeNote.textContent = "In Local, your setpoints go straight to the pump and circulator."; }
-  catch (e) { modeNote.className = "note err"; modeNote.textContent = e.message; }
+  try { modeErr = ""; await post("/api/mode", { mode: b.dataset.mode }); }
+  catch (e) { modeErr = e.message; }
 });
+let modeErr = "";
 function updateModes(s) {
+  const r = s.remote || {}, lp = loopState(s);
   modesEl.querySelectorAll(".mode").forEach(b => {
     const on = b.dataset.mode === s.mode;
     b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on));
-    b.querySelector(".state").textContent = on ? "Active" : "Not connected";
+    b.querySelector(".state").textContent = !on ? "" : b.dataset.mode === "local" ? "Active"
+      : !r.active ? "No client" : r.closed_loop ? "Closed loop" : "Client connected";
   });
-  document.getElementById("h-mode").textContent = MODES.find(m => m.id === s.mode).t;
+  const where = r.endpoint ? ` OPC UA server: ${r.endpoint}` : " The OPC UA server is off.";
+  modeNote.className = "note" + (modeErr ? " err" : r.note && s.mode === "local" ? " warn" : "");
+  modeNote.textContent = modeErr || (s.mode === "local" && r.note ? r.note : lp.detail) + where;
 }
 
 // ---- scenarios --------------------------------------------------------
@@ -87,7 +92,7 @@ document.querySelectorAll("[data-scn]").forEach(b => b.onclick = async () => {
 });
 function updateSim(s) {
   const n = document.getElementById("scn-note");
-  if (s.next_event) n.textContent = `${s.message ? s.message + ". " : ""}Next: ${s.next_event.note.toLowerCase()} at ${clock(s.next_event.t)}.`;
+  if (s.next_event) n.textContent = `${s.message ? s.message + ". " : ""}Next: ${s.next_event.note.toLowerCase()} at ${tod(s.next_event.t)}.`;
   else n.textContent = s.message ? `Last: ${s.message.toLowerCase()}.` : "No scenario running.";
   document.getElementById("scn-cancel").disabled = !s.events_pending;
 }

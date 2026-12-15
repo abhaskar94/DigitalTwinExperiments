@@ -1,5 +1,6 @@
 // Shared by both screens: logo, header (clock, speed, alarms), live stream, helpers.
 import { openModel } from "./modelview.js";
+import { siteNav, themeButton, wireTheme } from "./theme.js";
 export const LOGO = `
 <svg viewBox="0 0 48 40" role="img" aria-label="Three lamps logo">
   <defs>
@@ -27,6 +28,29 @@ export function clock(t) {
   const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60;
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
+// Plant date and time: the plant clock starts at the wall time of the last reset and runs at the simulation speed.
+let EPOCH0 = null;
+export const setEpoch = e => { if (e !== undefined && e !== null) EPOCH0 = e; };
+export const plantEpoch = () => EPOCH0;
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const p2 = n => String(n).padStart(2, "0");
+const at = t => new Date((EPOCH0 + t) * 1000);
+/** "14:32:05" (plant time of day) */
+export function tod(t, secs = true) {
+  if (EPOCH0 === null) return clock(t);
+  const d = at(t); return `${p2(d.getHours())}:${p2(d.getMinutes())}${secs ? ":" + p2(d.getSeconds()) : ""}`;
+}
+/** "15 Dec 14:32:05" */
+export function dayTime(t, secs = true) {
+  if (EPOCH0 === null) return clock(t);
+  const d = at(t); return `${d.getDate()} ${MON[d.getMonth()]} ${tod(t, secs)}`;
+}
+/** "2026-12-15 14:32:05" for files */
+export function isoStamp(t) {
+  if (EPOCH0 === null) return clock(t);
+  const d = at(t); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${tod(t)}`;
+}
+
 export async function post(path, body) {
   const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
   let j = {};
@@ -35,23 +59,39 @@ export async function post(path, body) {
   return j;
 }
 
+// Local: the operator holds the pump and bath setpoints. Remote: an OPC UA client may write them.
+// Closed loop only when that client is alive and says its controller is running.
+export function loopState(s) {
+  const r = s.remote || {}, who = r.client || "the OPC UA client";
+  if (s.mode !== "remote") return { closed: false, remote: false, label: "Open loop",
+    detail: "Open loop, Local: you hold the pump and bath setpoints. Switch Control mode to Remote to let an OPC UA client write them." };
+  if (!r.active) return { closed: false, remote: true, label: "Remote, no client",
+    detail: "Remote: waiting for an OPC UA client. Until one connects, nobody changes the setpoints." };
+  if (r.closed_loop) return { closed: true, remote: true, label: "Closed loop",
+    detail: `Closed loop: ${who} writes the pump and bath setpoints.` };
+  return { closed: false, remote: true, label: "Remote, loop open",
+    detail: `Remote: ${who} is connected and may write the setpoints, but no controller is running.` };
+}
+
 export function buildHeader(page) {
   const el = document.getElementById("top");
   el.innerHTML = `
-    <div class="brand">${LOGO}<div><div class="name">R-101 flow reactor</div><div class="sub">Plant simulation</div></div></div>
-    <span class="pill" title="Simulated plant time since the last reset"><span class="dot" id="h-live"></span><span class="k">Plant time</span><b class="num" id="h-clock">—</b></span>
+    <a class="brand" href="/" title="Overview">${LOGO}<div><div class="name">R-101 flow reactor</div><div class="sub">Plant simulation</div></div></a>
+    <span class="pill" title="Plant date and time"><span class="dot" id="h-live"></span><span class="k">Plant time</span><b class="num" id="h-clock">—</b></span>
     <div class="seg" role="group" aria-label="Simulation speed" id="h-speed"></div>
-    <span class="pill" title="Who writes the pump and bath setpoints"><span class="k">Mode</span><b id="h-mode">Local</b></span>
+    <span class="pill loop" id="h-loop"><span class="dot" id="h-loop-dot"></span><b id="h-loop-t">Open loop</b></span>
     <button class="btn small" id="h-reset" title="Back to the starting steady state; the trend history is cleared">Reset plant</button>
     <button class="btn small" id="h-model" title="The equations and parameters the simulation solves">Model</button>
     <span class="spacer"></span>
     <button class="btn" id="h-alarms" aria-haspopup="true" aria-expanded="false">Alarms <b class="num" id="h-alarm-n">0</b></button>
-    ${page === "overview" ? `<a class="btn primary" href="/trends">Open trends</a>` : `<a class="btn primary" href="/">Back to overview</a>`}
+    ${siteNav(page)}
+    ${themeButton()}
     <div class="drawer" id="h-drawer" hidden>
       <header style="display:flex;align-items:center;padding:10px 14px;gap:8px"><b>Alarms</b>
         <span class="spacer"></span><button class="btn" id="h-ackall">Acknowledge all</button></header>
       <div id="h-list"></div>
     </div>`;
+  wireTheme();
   const btn = document.getElementById("h-alarms"), drawer = document.getElementById("h-drawer");
   btn.onclick = () => { drawer.hidden = !drawer.hidden; btn.setAttribute("aria-expanded", String(!drawer.hidden)); };
   document.addEventListener("keydown", e => { if (e.key === "Escape") { drawer.hidden = true; btn.setAttribute("aria-expanded", "false"); } });
@@ -67,7 +107,10 @@ export function buildHeader(page) {
 
 let speedKey = "";
 function renderHeader(s) {
-  document.getElementById("h-clock").textContent = clock(s.t);
+  setEpoch(s.epoch0);
+  const hc = document.getElementById("h-clock");
+  hc.textContent = dayTime(s.t);
+  hc.parentElement.title = `Plant date and time. The plant clock starts at the moment of the last reset and runs at the simulation speed (${clock(s.t)} since reset).`;
   const live = document.getElementById("h-live");
   live.className = "dot " + (s.paused ? "warn" : "ok");
   const key = s.speeds.join() + s.speed + s.paused;
@@ -81,6 +124,11 @@ function renderHeader(s) {
       else { await post("/api/speed", { speed: +b.dataset.v }); await post("/api/pause", { paused: false }); }
     });
   }
+  const lp = loopState(s), lpEl = document.getElementById("h-loop");
+  document.getElementById("h-loop-t").textContent = lp.label;
+  document.getElementById("h-loop-dot").className = "dot" + (lp.closed ? " ok" : lp.remote ? " warn" : "");
+  lpEl.classList.toggle("closed", lp.closed);
+  lpEl.title = lp.detail;
   const n = s.alarms.length, unacked = s.alarms.some(a => !a.acked);
   document.getElementById("h-alarm-n").textContent = n;
   const ab = document.getElementById("h-alarms");
@@ -89,7 +137,7 @@ function renderHeader(s) {
   const list = document.getElementById("h-list");
   list.innerHTML = n ? s.alarms.map(a => `
     <div class="item"><span class="dot ${a.severity === "high" ? "bad" : "warn"}" style="margin-top:6px"></span>
-      <div style="flex:1"><div>${a.text}</div><div class="when">since ${clock(a.since)}${a.acked ? " · acknowledged" : ""}</div></div>
+      <div style="flex:1"><div>${a.text}</div><div class="when">since ${dayTime(a.since)}${a.acked ? " · acknowledged" : ""}</div></div>
       ${a.acked ? "" : `<button class="btn" data-ack="${a.id}">Acknowledge</button>`}</div>`).join("")
     : `<div class="empty">No active alarms.</div>`;
   list.querySelectorAll("[data-ack]").forEach(b => b.onclick = () => post("/api/ack", { id: b.dataset.ack }));

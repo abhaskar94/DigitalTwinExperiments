@@ -70,8 +70,17 @@ export function faceplates(root, { stack = false, onWrite = () => {} } = {}) {
     reset() { for (const f of rows) { f.dirty = false; f.input && f.input.classList.remove("bad"); } say(""); },
     update(s) {
       if (!built) build(s);
+      const held = s.mode === "remote";
       for (const f of rows) {
         f.current = s.inputs[f.field];
+        if (f.group === "equip") {
+          const was = f.input.disabled;
+          f.el.querySelectorAll("input, button").forEach(c => { c.disabled = held; });
+          f.el.classList.toggle("held", held);
+          f.input.title = held ? `Remote: ${(s.remote && s.remote.client) || "an OPC UA client"} holds this setpoint. Switch Control mode to Local to set it here.`
+            : `Range ${f.lim.lo}–${f.lim.hi} ${f.lim.unit}`;
+          if (held && !was) f.dirty = false;
+        }
         f.el.querySelector("[data-pv]").textContent = fmt(f.pv ? f.pv(s) : s.inputs[f.field], f.d);
         if (!f.dirty && document.activeElement !== f.input) f.input.value = fmt(s.inputs[f.field], f.d);
       }

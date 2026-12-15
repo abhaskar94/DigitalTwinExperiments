@@ -23,7 +23,7 @@ function pipe(d, id = "") {
 }
 function card(x, y, w, tag, label, id, unit, extraId) {
   return `<g transform="translate(${x},${y})">
-    <rect width="${w}" height="58" rx="8" fill="#0d1626" fill-opacity=".92" stroke="#2f4366"/>
+    <rect width="${w}" height="58" rx="8" fill="#0d1626" fill-opacity=".92" stroke="#2f4366" class="svg-card"/>
     <text x="10" y="17" class="svg-tag">${tag}</text><text x="${10 + tag.length * 7.6 + 6}" y="17" class="svg-s">${label}</text>
     <text x="10" y="44" class="svg-v" id="${id}">—</text><text x="${w - 10}" y="44" class="svg-u" text-anchor="end">${unit}</text>
     ${extraId ? `<text x="${w - 10}" y="17" class="svg-s" text-anchor="end" id="${extraId}"></text>` : ""}
@@ -68,7 +68,7 @@ export function processSVG() {
     <filter id="f-shadow" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="8" stdDeviation="7" flood-color="#000" flood-opacity=".55"/></filter>
     <filter id="f-glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3"/></filter>
   </defs>
-  <rect width="${W}" height="${H}" fill="#081020"/>
+  <rect width="${W}" height="${H}" fill="#081020" class="scene-bg"/>
   <g stroke="#1a2a44" stroke-width="1">
     ${[320, 338, 360, 390, 432].map(y => `<line x1="0" y1="${y}" x2="${W}" y2="${y}"/>`).join("")}
     ${Array.from({ length: 29 }, (_, i) => { const x = i * 50; return `<line x1="${x}" y1="320" x2="${700 + (x - 700) * 1.7}" y2="${H}"/>`; }).join("")}

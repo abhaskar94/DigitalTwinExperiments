@@ -9,3 +9,5 @@ __pycache__/
 **/studies/out/
 FlowReactorControl/studies/ss_map.py
 FlowReactorControl/studies/linear_vs_nmpc.py
+# Local Python environments (the modelling workbench libraries)
+**/.venv/

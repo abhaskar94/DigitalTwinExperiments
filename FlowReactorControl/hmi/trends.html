@@ -4,127 +4,300 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>R-101 flow reactor · Trends</title>
+<script>document.documentElement.dataset.theme=(()=>{try{return localStorage.getItem("hmi-theme")||"dark"}catch(e){return "dark"}})()</script>
 <link rel="stylesheet" href="/hmi/style.css">
-<style>
-  .row-dist { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-  @media (max-width: 960px) { .row-dist { grid-template-columns: 1fr; } }
-</style>
 </head>
 <body class="fit">
 <header class="top" id="top"></header>
 <main class="fit">
-  <div class="card" style="padding:10px 16px">
+  <div class="card" style="padding:8px 16px">
     <div class="toolbar">
       <span style="color:var(--muted)">Window</span>
       <div class="seg" role="group" aria-label="Time window" id="win"></div>
-      <label class="check"><input type="checkbox" id="truth"> Show true values (dashed: the real outlet, without analyser delay or noise)</label>
+      <div class="seg" role="group" aria-label="Move through time" id="nav">
+        <button id="nav-back" title="Show earlier data (or drag a chart to the right)">◀ Earlier</button>
+        <button id="nav-fwd" title="Show later data">Later ▶</button>
+        <button id="nav-live" title="Follow the newest data">Live</button>
+      </div>
+      <div class="seg" role="group" aria-label="Zoom the time axis" id="zoom">
+        <button id="zoom-out" title="Zoom out: show more time (or scroll the mouse wheel down over a chart)" aria-label="Zoom out">−</button>
+        <span id="zoom-span" aria-live="polite" title="Time shown across the charts"></span>
+        <button id="zoom-in" title="Zoom in: show less time (or scroll the mouse wheel up over a chart)" aria-label="Zoom in">+</button>
+      </div>
+      <label class="check" title="Dashed lines: the real outlet values, without the analyser's delay or noise"><input type="checkbox" id="truth"> Show true values</label>
       <span class="spacer"></span>
-      <span class="note trends-hint" style="margin:0">Hover a chart to read every chart at that moment · times are plant time</span>
-      <button class="btn" id="csv" title="Download the history in this window as a CSV file">Download CSV</button>
+      <span class="note trends-hint" id="range" style="margin:0"></span>
+      <button class="btn" id="csv" title="Download every 2 s sample in the period shown, with date and time, as a CSV file">Download CSV</button>
     </div>
   </div>
-  <div class="split">
+  <div class="split three">
     <aside class="card side" aria-labelledby="sp-h">
       <header><h2 id="sp-h">Step changes</h2><span class="hint">Type and Enter, or click a step</span></header>
       <div class="body" id="fp"></div>
     </aside>
-    <div class="charts">
-      <div class="trend-grid" id="grid"></div>
-      <div class="row-dist" id="dist"></div>
-    </div>
+    <section class="tcol" id="col-in" aria-labelledby="in-h"></section>
+    <section class="tcol" id="col-out" aria-labelledby="out-h"></section>
   </div>
 </main>
 
 <script type="module">
-import { buildHeader, connect, fmt, clock } from "/hmi/common.js";
+import { buildHeader, connect, fmt, setEpoch, dayTime, tod, isoStamp } from "/hmi/common.js";
 import { lineChart, SERIES } from "/hmi/chart.js";
 import { faceplates } from "/hmi/faceplates.js";
 
 buildHeader("trends");
+const MAX = 5;
 const WINDOWS = [[600, "10 min"], [1800, "30 min"], [3600, "1 h"], [4 * 3600, "4 h"], [12 * 3600, "12 h"], [0, "All"]];
 let windowS = +(localStorage.getItem("r101-window") ?? 600), data = null, hoverT = null;
+let viewEnd = null;            // null = live (follow the newest data); otherwise the plant time at the right edge
 const showTruth = document.getElementById("truth");
 
-const CHARTS = [
-  { id: "b", title: "Product B", sub: "FTIR AT-101", unit: "mol/L", d: 3, where: "grid",
-    series: [{ k: "B_meas", label: "B measured", c: 0 }, { k: "B_true", label: "B true", c: 0, truth: true }],
-    limits: [{ y: 1.38, label: "Low spec 1.38" }, { y: 1.43, label: "Target 1.43", color: "#9aa8bf" }] },
-  { id: "imp", title: "Residual A and impurities", sub: "FTIR AT-101", unit: "mol/L", d: 3, where: "grid",
-    series: [{ k: "A_meas", label: "Residual A", c: 0 }, { k: "C_meas", label: "Impurity C", c: 1 }, { k: "D_meas", label: "Impurity D", c: 2 },
-             { k: "A_true", label: "A true", c: 0, truth: true }, { k: "C_true", label: "C true", c: 1, truth: true }, { k: "D_true", label: "D true", c: 2, truth: true }],
-    limits: [{ y: 1.6, label: "A max 1.60", color: SERIES[0] }, { y: 1.4, label: "C max 1.40", color: SERIES[1] }, { y: 0.6, label: "D max 0.60", color: SERIES[2] }] },
-  { id: "temp", title: "Temperatures", sub: "TT-101 bath, TT-102 outlet", unit: "°C", d: 1, where: "grid", minSpan: 2,
-    series: [{ k: "bath_sp", label: "Bath setpoint", c: 3, dash: [6, 4] }, { k: "bath", label: "Bath TT-101", c: 0 }, { k: "T_out_meas", label: "Outlet TT-102", c: 1 },
-             { k: "T_max", label: "Peak in coil (model)", c: 2 }] },
-  { id: "flow", title: "Feed pump", sub: "FT-101", unit: "mL/min", d: 1, where: "grid", minSpan: 2,
-    series: [{ k: "pump_sp", label: "Setpoint", c: 3, dash: [6, 4] }, { k: "flow", label: "Flow FT-101", c: 0 }] },
-  { id: "ca0", title: "Feed A concentration", sub: "disturbance", unit: "mol/L", d: 2, where: "dist", minSpan: 0.2,
-    series: [{ k: "CA0", label: "Feed A", c: 0 }] },
-  { id: "act", title: "Reagent activity", sub: "disturbance", unit: "×", d: 3, where: "dist", minSpan: 0.05,
-    series: [{ k: "act", label: "Activity", c: 0 }] },
-  { id: "tin", title: "Feed temperature", sub: "disturbance", unit: "°C", d: 1, where: "dist", minSpan: 2,
-    series: [{ k: "Tin", label: "Feed temperature", c: 0 }] },
-];
-
-for (const ch of CHARTS) {
-  const el = document.createElement("section");
-  el.className = "card trend";
-  el.innerHTML = `<header><h2>${ch.title}</h2><span class="hint">${ch.sub} · ${ch.unit}</span></header>
-    <div class="legend" aria-live="off"></div><div class="cw"><canvas aria-label="${ch.title} trend"></canvas></div>`;
-  document.getElementById(ch.where).appendChild(el);
-  ch.canvas = el.querySelector("canvas"); ch.legend = el.querySelector(".legend");
-  ch.canvas.addEventListener("mousemove", e => {
-    if (!ch.geo) return;
-    const x = e.clientX - ch.canvas.getBoundingClientRect().left;
-    hoverT = ch.geo.inPlot(x) ? ch.geo.toT(x) : null; draw();
-  });
-  ch.canvas.addEventListener("mouseleave", () => { hoverT = null; draw(); });
+// Every trend that can be shown. Inputs: what is set (equipment setpoints) or what arrives (disturbances).
+// Outputs: what the process makes, which control will have to hold.
+const TRENDS = {
+  pump: { col: "in", title: "Feed pump P-101", tag: "setpoint", unit: "mL/min", d: 1, minSpan: 2,
+    series: [{ k: "pump_sp", label: "Setpoint", c: 3, dash: [6, 4] }, { k: "flow", label: "FT-101", c: 0 }] },
+  bath: { col: "in", title: "Bath TC-101", tag: "setpoint", unit: "°C", d: 1, minSpan: 2,
+    series: [{ k: "bath_sp", label: "Setpoint", c: 3, dash: [6, 4] }, { k: "bath", label: "TT-101", c: 0 }] },
+  ca0: { col: "in", title: "Feed A concentration", tag: "disturbance", unit: "mol/L", d: 2, minSpan: 0.2,
+    series: [{ k: "CA0", label: "Feed A", c: 1 }] },
+  act: { col: "in", title: "Reagent activity", tag: "disturbance", unit: "×", d: 3, minSpan: 0.05,
+    series: [{ k: "act", label: "Activity", c: 1 }] },
+  tin: { col: "in", title: "Feed temperature", tag: "disturbance", unit: "°C", d: 1, minSpan: 2,
+    series: [{ k: "Tin", label: "Feed T", c: 1 }] },
+  B: { col: "out", title: "Product B", tag: "AT-101", unit: "mol/L", d: 3,
+    series: [{ k: "B_meas", label: "Measured", c: 0 }, { k: "B_true", label: "True", c: 0, truth: true }],
+    limits: [{ y: 1.38, label: "Low spec 1.38" }, { y: 1.43, label: "Target 1.43", color: getComputedStyle(document.documentElement).getPropertyValue("--axis").trim() }] },
+  A: { col: "out", title: "Residual A", tag: "AT-101", unit: "mol/L", d: 3,
+    series: [{ k: "A_meas", label: "Measured", c: 0 }, { k: "A_true", label: "True", c: 0, truth: true }],
+    limits: [{ y: 1.6, label: "Max 1.60" }] },
+  C: { col: "out", title: "Impurity C (over-reaction)", tag: "AT-101", unit: "mol/L", d: 3,
+    series: [{ k: "C_meas", label: "Measured", c: 0 }, { k: "C_true", label: "True", c: 0, truth: true }],
+    limits: [{ y: 1.4, label: "Max 1.40" }] },
+  D: { col: "out", title: "Impurity D (dimer)", tag: "AT-101", unit: "mol/L", d: 3,
+    series: [{ k: "D_meas", label: "Measured", c: 0 }, { k: "D_true", label: "True", c: 0, truth: true }],
+    limits: [{ y: 0.6, label: "Max 0.60" }] },
+  tout: { col: "out", title: "Outlet temperature", tag: "TT-102", unit: "°C", d: 1, minSpan: 2,
+    series: [{ k: "T_out_meas", label: "TT-102", c: 0 }, { k: "T_out_true", label: "True", c: 0, truth: true }] },
+  tmax: { col: "out", title: "Hottest point in the coil", tag: "model", unit: "°C", d: 1, minSpan: 2,
+    series: [{ k: "T_max", label: "Peak", c: 2 }] },
+};
+const COLS = {
+  in: { title: "Inputs", sub: "setpoints and disturbances", key: "r101-in", def: ["pump", "bath", "ca0", "act"] },
+  out: { title: "Outputs", sub: "what control will hold", key: "r101-out", def: ["B", "A", "C", "D"] },
+};
+for (const [id, c] of Object.entries(COLS)) {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(c.key)); } catch (e) { /* ignore */ }
+  c.sel = Array.isArray(saved) ? saved.filter(k => TRENDS[k] && TRENDS[k].col === id).slice(0, MAX) : c.def.slice();
+  c.el = document.getElementById("col-" + id);
 }
+
+function buildCol(id) {
+  const c = COLS[id], all = Object.keys(TRENDS).filter(k => TRENDS[k].col === id), cap = Math.min(MAX, all.length);
+  c.el.innerHTML = `
+    <div class="tcol-head">
+      <h2 id="${id}-h">${c.title}</h2><span class="hint">${c.sub}</span><span class="spacer"></span><span class="at">values now</span>
+      <div class="pick">
+        <button class="btn small" aria-haspopup="true" aria-expanded="false" aria-controls="${id}-menu">Choose trends <b class="num">${c.sel.length}/${cap}</b></button>
+        <div class="pick-menu" id="${id}-menu" hidden role="group" aria-label="${c.title} trends to show">
+          ${all.map(k => `<label class="check"><input type="checkbox" value="${k}" ${c.sel.includes(k) ? "checked" : ""}>
+            ${TRENDS[k].title} <span class="tagx">${TRENDS[k].tag}</span></label>`).join("")}
+          <div class="pick-note">${all.length > MAX ? `Up to ${MAX} at a time. Untick one to add another.` : "Tick the trends to show."}</div>
+        </div>
+      </div>
+    </div>
+    <div class="tcol-body"></div>`;
+  const btn = c.el.querySelector(".pick > .btn"), menu = c.el.querySelector(".pick-menu");
+  const boxes = [...menu.querySelectorAll("input")];
+  const limit = () => boxes.forEach(b => {
+    b.disabled = !b.checked && c.sel.length >= MAX;
+    b.parentElement.title = b.disabled ? `Up to ${MAX} trends. Untick one to add this.` : "";
+  });
+  limit();
+  btn.onclick = ev => { ev.stopPropagation(); closeMenus(menu); menu.hidden = !menu.hidden; btn.setAttribute("aria-expanded", String(!menu.hidden)); };
+  boxes.forEach(b => b.onchange = () => {
+    c.sel = all.filter(k => boxes.find(x => x.value === k).checked);     // keep the list order
+    localStorage.setItem(c.key, JSON.stringify(c.sel));
+    limit();
+    btn.querySelector("b").textContent = `${c.sel.length}/${cap}`;
+    buildCharts(id); draw();
+  });
+  buildCharts(id);
+}
+
+function buildCharts(id) {
+  const c = COLS[id], body = c.el.querySelector(".tcol-body");
+  body.innerHTML = c.sel.length ? "" : `<div class="empty">No trends chosen. Use “Choose trends”.</div>`;
+  c.charts = c.sel.map((k, i) => {
+    const ch = { ...TRENDS[k], key: k, last: i === c.sel.length - 1, first: i === 0 };
+    const el = document.createElement("section");
+    el.className = "card trend sm";
+    el.innerHTML = `<header><h3>${ch.title}</h3><span class="hint">${ch.unit}</span><span class="tagx">${ch.tag}</span>
+      <div class="legend" aria-live="off"></div></header><div class="cw"><canvas aria-label="${ch.title} trend"></canvas></div>`;
+    body.appendChild(el);
+    ch.canvas = el.querySelector("canvas"); ch.legend = el.querySelector(".legend");
+    ch.canvas.addEventListener("mousemove", e => {
+      if (!ch.geo) return;
+      const x = e.clientX - ch.canvas.getBoundingClientRect().left;
+      hoverT = ch.geo.inPlot(x) ? ch.geo.toT(x) : null; draw();
+    });
+    ch.canvas.addEventListener("mouseleave", () => { hoverT = null; draw(); });
+    ch.canvas.addEventListener("mousedown", e => {
+      if (!windowS || !ch.geo || e.button !== 0) return;
+      e.preventDefault();
+      const w = ch.canvas.getBoundingClientRect().width - 64;          // plot width (axis margins 52 + 12)
+      drag = { x: e.clientX, end: viewEnd ?? data.t_end, perPx: windowS / Math.max(50, w) };
+      document.body.classList.add("panning");
+    });
+    ch.canvas.addEventListener("wheel", e => {
+      if (!data || !ch.geo) return;
+      e.preventDefault();
+      const horiz = Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey;
+      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (horiz) { if (windowS) pan(Math.sign(d) * windowS * 0.1); return; }   // sideways = move through time
+      const x = e.clientX - ch.canvas.getBoundingClientRect().left;
+      zoom(d > 0 ? 1.25 : 0.8, ch.geo.inPlot(x) ? ch.geo.toT(x) : null);      // wheel down = more time, up = less
+    }, { passive: false });
+    return ch;
+  });
+}
+
+function closeMenus(except) {
+  document.querySelectorAll(".pick-menu").forEach(m => {
+    if (m === except) return;
+    m.hidden = true; m.parentElement.querySelector(".btn").setAttribute("aria-expanded", "false");
+  });
+}
+document.addEventListener("click", e => { if (!e.target.closest(".pick")) closeMenus(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeMenus(); });
 
 function draw() {
   if (!data) return;
   const D = data.data, t = D.t;
-  for (const ch of CHARTS) {
+  const xEnd = data.view_end ?? data.t_end, x0 = windowS ? xEnd - windowS : null;
+  for (const c of Object.values(COLS)) for (const ch of c.charts || []) {
     const ss = ch.series.filter(s => !s.truth || showTruth.checked);
     ch.geo = lineChart(ch.canvas, {
-      t, hoverT, limits: ch.limits, minSpan: ch.minSpan, events: data.events, eventLabels: ch.where === "grid", x0: windowS ? data.t_end - windowS : null, x1: data.t_end,
+      t, hoverT, limits: ch.limits, minSpan: ch.minSpan, events: data.events, eventLabels: ch.first,
+      xLabels: ch.last, x0, x1: xEnd,
       series: ss.map(s => ({ label: s.label, y: D[s.k], color: SERIES[s.c], dash: s.truth ? [2, 3] : s.dash, width: s.truth ? 1.5 : 2 })),
     });
-    const i = ch.geo && ch.geo.idx !== null ? ch.geo.idx : t.length - 1;
-    const when = ch.geo && ch.geo.idx !== null ? `at ${clock(t[i])}` : "now";
+    const hov = ch.geo && ch.geo.idx !== null, i = hov ? ch.geo.idx : t.length - 1;
     ch.legend.innerHTML = ss.map(s => `<span><span class="sw" style="background:${SERIES[s.c]};${s.truth || s.dash ? "height:0;border-top:2px dashed " + SERIES[s.c] + ";background:none" : ""}"></span>${s.label}<span class="lv">${i >= 0 ? fmt(D[s.k][i], ch.d) : "—"}</span></span>`).join("")
-      + `<span style="margin-left:auto">${when}</span>`;
+;
+    ch.hovT = hov ? t[i] : null;
   }
+  // one time readout per column: the values in every chart are at this moment
+  for (const c of Object.values(COLS)) {
+    const at = c.el.querySelector(".at"), ht = (c.charts || []).map(ch => ch.hovT).find(v => v !== null && v !== undefined);
+    at.textContent = ht !== undefined ? `values at ${tod(ht)}` : viewEnd === null ? "values now" : `values at ${tod(xEnd)}`;
+    at.classList.toggle("on", ht !== undefined);
+  }
+  const r = document.getElementById("range");
+  const live = viewEnd === null;
+  r.textContent = `${live ? "Live" : "Past"}: ${dayTime(windowS ? xEnd - windowS : (t[0] ?? 0), false)} – ${dayTime(xEnd, false)} · drag a chart to move, wheel to zoom`;
+  r.classList.toggle("past", !live);
+  document.getElementById("nav-live").classList.toggle("on", live);
+  document.getElementById("nav-live").textContent = live ? "Live" : "Back to live";
+  document.getElementById("nav-back").disabled = !windowS || xEnd - windowS <= data.t_first + 1;
+  document.getElementById("nav-fwd").disabled = !windowS || live;
+  document.getElementById("zoom-out").disabled = !windowS;                       // already showing everything
+  document.getElementById("zoom-in").disabled = !!windowS && windowS <= MIN_SPAN;
 }
 
 const win = document.getElementById("win");
+const spanText = s => s < 3600 ? `${+(s / 60).toFixed(s < 600 ? 1 : 0)} min` : `${+(s / 3600).toFixed(s < 36000 ? 1 : 0)} h`;
 function renderWin() {
   win.innerHTML = WINDOWS.map(([v, l]) => `<button data-v="${v}" class="${v === windowS ? "on" : ""}" aria-pressed="${v === windowS}">${l}</button>`).join("");
-  win.querySelectorAll("button").forEach(b => b.onclick = () => { windowS = +b.dataset.v; localStorage.setItem("r101-window", windowS); renderWin(); load(); });
+  const span = windowS || (data ? data.t_end - data.t_first : 0);
+  document.getElementById("zoom-span").textContent = span ? spanText(span) : "—";
+  win.querySelectorAll("button").forEach(b => b.onclick = () => {
+    windowS = +b.dataset.v; localStorage.setItem("r101-window", windowS);
+    if (!windowS) viewEnd = null;                                     // "All" shows everything
+    renderWin(); load();
+  });
 }
 renderWin();
 showTruth.onchange = draw;
 
+// moving through time: drag a chart, the mouse wheel over a chart, or the Earlier / Later / Live buttons
+let drag = null, pending = false;
+function setEnd(e) {
+  if (!data || !windowS) return;
+  e = Math.max(e, Math.min(data.t_first + windowS, data.t_end));     // stop when the oldest data reaches the left edge
+  viewEnd = e >= data.t_end - 0.5 ? null : e;                         // reaching now returns to live
+  if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; load(); }); }
+}
+const pan = dt => setEnd((viewEnd ?? data.t_end) + dt);
+// zoom: change the time shown, keeping the moment under the mouse in place (the right edge when live)
+const MIN_SPAN = 60;
+function zoom(f, anchor) {
+  if (!data) return;
+  const total = Math.max(MIN_SPAN, data.t_end - data.t_first);
+  const span = windowS || total, end = viewEnd ?? data.t_end;
+  const next = Math.min(Math.max(span * f, MIN_SPAN), total);
+  if (next >= total && f > 1) { windowS = 0; viewEnd = null; }          // everything fits: same as "All"
+  else {
+    const a = viewEnd === null || anchor === null ? end : anchor;
+    windowS = Math.round(next);
+    setEnd(a + (end - a) * (next / span));
+  }
+  localStorage.setItem("r101-window", windowS);
+  renderWin(); load();
+}
+document.getElementById("zoom-in").onclick = () => zoom(0.5, null);
+document.getElementById("zoom-out").onclick = () => zoom(2, null);
+window.addEventListener("mousemove", e => { if (drag) setEnd(drag.end - (e.clientX - drag.x) * drag.perPx); });
+window.addEventListener("mouseup", () => { if (drag) { drag = null; document.body.classList.remove("panning"); } });
+document.getElementById("nav-back").onclick = () => pan(-windowS / 2);
+document.getElementById("nav-fwd").onclick = () => pan(windowS / 2);
+document.getElementById("nav-live").onclick = () => { viewEnd = null; load(); };
+
 async function load() {
-  const r = await fetch(`/api/history?window=${windowS}`);
+  const r = await fetch(`/api/history?window=${windowS}${viewEnd !== null && windowS ? `&end=${viewEnd}` : ""}`);
   data = await r.json();
+  setEpoch(data.epoch0);
+  if (!windowS) document.getElementById("zoom-span").textContent = spanText(Math.max(1, data.t_end - data.t_first));
   draw();
 }
-document.getElementById("csv").onclick = () => {
-  if (!data) return;
-  const cols = data.cols, rows = [cols.join(",")];
-  for (let i = 0; i < data.data.t.length; i++) rows.push(cols.map(c => data.data[c][i]).join(","));
+
+// CSV: every stored sample (2 s of plant time) in the chosen window. Date and time first; setpoint changes
+// and scenario steps in the last column, on the first sample at or after they happened.
+const CSV_COLS = [
+  ["pump_sp", "pump_setpoint_mL_min"], ["flow", "FT101_flow_mL_min"], ["bath_sp", "bath_setpoint_C"], ["bath", "TT101_bath_C"],
+  ["CA0", "feed_A_mol_L"], ["act", "reagent_activity"], ["Tin", "feed_temperature_C"],
+  ["B_meas", "AT101_B_mol_L"], ["A_meas", "AT101_A_mol_L"], ["C_meas", "AT101_C_mol_L"], ["D_meas", "AT101_D_mol_L"],
+  ["T_out_meas", "TT102_outlet_C"], ["B_true", "true_B_mol_L"], ["A_true", "true_A_mol_L"], ["C_true", "true_C_mol_L"],
+  ["D_true", "true_D_mol_L"], ["T_out_true", "true_outlet_C"], ["T_max", "coil_peak_C"],
+];
+document.getElementById("csv").onclick = async () => {
+  const full = await fetch(`/api/history?window=${windowS}&points=0${viewEnd !== null && windowS ? `&end=${viewEnd}` : ""}`).then(r => r.json());
+  setEpoch(full.epoch0);
+  const D = full.data, n = D.t.length;
+  if (!n) return;
+  const notes = new Array(n).fill("");
+  for (const [et, text] of full.events) {
+    let i = D.t.findIndex(v => v >= et); if (i < 0) i = n - 1;
+    notes[i] = notes[i] ? `${notes[i]}; ${text}` : text;
+  }
+  const rows = [["timestamp", "plant_time_s", ...CSV_COLS.map(c => c[1]), "event"].join(",")];
+  for (let i = 0; i < n; i++)
+    rows.push([isoStamp(D.t[i]), D.t[i], ...CSV_COLS.map(c => D[c[0]][i]), notes[i] ? `"${notes[i].replace(/"/g, '""')}"` : ""].join(","));
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([rows.join("\n")], { type: "text/csv" }));
-  a.download = `r101-history-${clock(data.t_end).replace(/:/g, "")}.csv`;
+  a.href = URL.createObjectURL(new Blob(["﻿" + rows.join("\r\n")], { type: "text/csv;charset=utf-8" }));
+  const f = s => isoStamp(s).replace(/[-: ]/g, "").replace(/^(\d{8})(\d{4})\d*$/, "$1-$2");
+  a.download = `r101_${f(D.t[0])}_to_${f(D.t[n - 1])}.csv`;
   a.click(); URL.revokeObjectURL(a.href);
 };
+
+buildCol("in"); buildCol("out");
 window.addEventListener("resize", draw);
 const fp = faceplates(document.getElementById("fp"), { stack: true, onWrite: () => setTimeout(load, 400) });
 document.addEventListener("plant-reset", () => { fp.reset(); load(); });
 load();
 setInterval(load, 1000);
-connect(s => { document.getElementById("h-mode").textContent = "Local"; fp.update(s); });
+connect(s => fp.update(s));
 </script>
 </body>
 </html>
