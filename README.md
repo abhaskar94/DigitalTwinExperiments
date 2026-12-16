@@ -69,3 +69,8 @@ A twin keeps its state in memory: a restart starts the plant again from its star
 - [AdvancedProcessControl](https://github.com/abhaskar94/AdvancedProcessControl): modelling, estimation and model
   predictive control (MPC), connecting to these twins over OPC UA.
 - [rl-control](https://github.com/abhaskar94/rl-control): reinforcement learning (RL) control experiments.
+
+## Licence
+
+[MIT](LICENSE): anyone may use, change and share these twins, commercial use included, as long as the copyright notice
+stays with the code. The models come from the papers cited in each twin's README; please cite those papers, too.
