@@ -41,9 +41,12 @@ whatever controls the simulation.
 - **Download CSV**: every 2 s sample in the chosen window, with a timestamp, every input and reading, the true values and the
   setpoint changes.
 - **Model** (button in the header): the equations, the instruments and every parameter, read from the code that runs.
-- **Who sets the pump and bath setpoints** (OPC UA server panel): **This screen** (OPC UA mode `Local`; clients can only
-  read) or **OPC UA client** (mode `Remote`; a client may write them and the setpoint boxes on the screens are locked).
-  The panel shows the server address and whether a client is connected.
+- **Who sets the pump and bath setpoints** (OPC UA server panel): **this screen** (OPC UA mode `Local`) or an **OPC UA
+  client** (mode `Remote`). A client takes them as soon as it connects and starts its heartbeat; the pump and bath boxes
+  on both screens then grey out and a bar names the client. **Disconnect client** closes the client's connection and
+  gives the setpoints back to the screen; a client that reconnects can then only read until you press **Allow a
+  client**. **Keep them here** stops any client from taking them. The panel also shows the server address and how many
+  clients are connected. The disturbances can always be set on the screen.
 - Speed: pause, 1×, 10×, 60× or 300× real time.
 
 ## OPC UA server
@@ -54,15 +57,24 @@ by browsing. Source timestamps are plant time.
 
 | Folder | Variables | Access |
 |---|---|---|
-| `Setpoints` | `P101_FlowSP` (mL/min), `TC101_BathSP` (°C) | written by a client in Remote only; out-of-range values are refused |
+| `Setpoints` | `P101_FlowSP` (mL/min), `TC101_BathSP` (°C) | **the two tags a controller writes**; accepted in Remote only; out-of-range values are refused |
 | `Measurements` | `FT101_Flow`, `TT101_Bath`, `TT102_Outlet`, `AT101_A`, `AT101_B`, `AT101_C`, `AT101_D` | read |
 | `Disturbances` | `FeedConcA`, `FeedTemp`, `ReagentActivity` | read (set on the HMI) |
 | `Simulation` | `PlantTime`, `Speed`, `Paused`, true outlet values, `HottestPoint` | read |
-| `Control` | `Mode`, `ClientActive`, `ClosedLoop` | read |
+| `Control` | `Mode`, `SetpointWritesAccepted`, `ClientActive`, `ClosedLoop`, `Connections` | read |
 | `Control` | `ClientName`, `ClientHeartbeat`, `ClientClosedLoop` | written by the client |
 
-A client that holds the plant in Remote changes `ClientHeartbeat` at least every few seconds; if it stops for 15 s the plant
-goes back to Local and keeps its last setpoints. In Local, setpoint writes are refused with `BadUserAccessDenied`.
+To control the plant, a client:
+
+1. writes its name to `Control/ClientName` (optional, shown on the screen);
+2. changes `Control/ClientHeartbeat` (any new number) at least every few seconds. The first heartbeat switches the plant
+   to Remote, unless the operator keeps the setpoints on the screen;
+3. checks `Control/SetpointWritesAccepted`, then writes `Setpoints/P101_FlowSP` and `Setpoints/TC101_BathSP`.
+
+If the heartbeat stops for 15 s the plant goes back to Local and keeps its last setpoints, and the client takes them
+again when its heartbeat returns. If the operator presses **Disconnect client**, the server closes every client
+connection and keeps the setpoints on the screen until the operator allows a client again. In Local, setpoint writes are
+refused with `BadUserAccessDenied`.
 
 ### Security
 

@@ -107,6 +107,12 @@ def make_handler(system):
                 if url.path == "/api/mode":
                     system.set_mode(body.get("mode"))
                     return self._json({"ok": True})
+                if url.path == "/api/take-back":      # disconnect the client, set the setpoints here
+                    system.take_back()
+                    return self._json({"ok": True})
+                if url.path == "/api/release":        # let an OPC UA client take the setpoints
+                    system.release()
+                    return self._json({"ok": True})
             except ValueError as e:
                 return self._json({"error": str(e)}, 400)
             self._json({"error": "Not found"}, 404)

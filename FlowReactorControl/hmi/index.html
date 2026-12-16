@@ -22,8 +22,10 @@
       <header><h2 id="mode-h">OPC UA server</h2></header>
       <div class="body">
         <p class="ep num" id="opc-ep"></p>
-        <div class="group-title" id="modes-h">Pump and bath setpoints set by</div>
-        <div class="modes" id="modes" role="group" aria-labelledby="modes-h"></div>
+        <div class="owner" id="owner">
+          <div class="owner-l"><span class="k">Set by</span><b id="owner-who">—</b><span class="sub" id="owner-sub"></span></div>
+          <button class="btn small" id="owner-btn" type="button"></button>
+        </div>
         <p class="note" id="mode-note"></p>
         <div class="group-title">Disturbance scenarios</div>
         <div class="scn">
@@ -63,34 +65,33 @@ function bindFocus() {
 }
 
 // ---- OPC UA: who sets the pump and bath setpoints ------------------------
-// "local" and "remote" are the plant's mode names (OPC UA tag Control/Mode); the screen says it in plain words.
-const MODES = [
-  { id: "local", t: "This screen", d: "Clients read only" },
-  { id: "remote", t: "OPC UA client", d: "A client writes them" },
-];
-const modesEl = document.getElementById("modes"), modeNote = document.getElementById("mode-note");
-modesEl.innerHTML = MODES.map(m => `<button class="mode" data-mode="${m.id}" aria-pressed="false" title="${m.d}">
-  <span class="t">${m.t}</span><span class="d">${m.d}</span><span class="state"></span></button>`).join("");
-modesEl.querySelectorAll(".mode").forEach(b => b.onclick = async () => {
-  try { modeErr = ""; await post("/api/mode", { mode: b.dataset.mode }); }
+// A client that connects takes them (mode "remote") unless they are kept here. "Disconnect client" takes them back.
+const ownerBtn = document.getElementById("owner-btn"), modeNote = document.getElementById("mode-note");
+let ownerAction = null, modeErr = "";
+ownerBtn.onclick = async () => {
+  try { modeErr = ""; await post(ownerAction === "take" ? "/api/take-back" : "/api/release"); }
   catch (e) { modeErr = e.message; }
-});
-let modeErr = "";
+};
 function updateModes(s) {
-  const r = s.remote || {}, who = r.client || "Client";
-  modesEl.querySelectorAll(".mode").forEach(b => {
-    const on = b.dataset.mode === s.mode;
-    b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on));
-    b.querySelector(".state").textContent = !on ? "" : b.dataset.mode === "local" ? "Active"
-      : !r.active ? "No client" : r.closed_loop ? `${who}, controller on` : `${who} connected`;
-  });
+  const r = s.remote || {}, who = r.client || "OPC UA client", remote = s.mode === "remote";
+  const set = (id, t) => { document.getElementById(id).textContent = t; };
+  set("owner-who", remote ? `${who}${r.closed_loop ? ", controller on" : ""}` : "This screen");
+  set("owner-sub", remote ? "over OPC UA" : r.hold_here ? "clients read only" : "until a client connects");
+  document.getElementById("owner").classList.toggle("client", remote);
+  ownerAction = remote || !r.hold_here ? "take" : "release";
+  ownerBtn.textContent = remote ? "Disconnect client" : r.hold_here ? "Allow a client" : "Keep them here";
+  ownerBtn.title = remote ? "Disconnect the OPC UA client and set the pump and bath setpoints here"
+    : r.hold_here ? "The next OPC UA client that connects takes the pump and bath setpoints"
+    : "Keep the pump and bath setpoints on this screen; a client that connects can only read";
+  ownerBtn.classList.toggle("danger", remote);
   const ep = document.getElementById("opc-ep");
   ep.textContent = r.endpoint ? r.endpoint + (r.secure ? " · encrypted, login" : "") : "Server off";
   ep.title = r.endpoint ? `OPC UA server endpoint${r.secure ? ": signed and encrypted, username and password required" : ": no security"}` : "";
-  modeNote.className = "note" + (modeErr ? " err" : r.note && s.mode === "local" ? " warn" : "");
-  modeNote.textContent = modeErr || (s.mode === "local" && r.note) || (s.mode === "local"
-    ? (r.client && r.active ? `${who} is connected and reading.` : "")
-    : r.active ? "" : "Waiting for a client. The setpoints stay where they are until one writes them.");
+  const n = r.connections || 0;
+  const conn = !r.endpoint ? "" : n === 0 ? "No client connected." : !remote && r.active ? `${who} connected, reading only.`
+    : `${n} client connection${n > 1 ? "s" : ""}.`;
+  modeNote.className = "note" + (modeErr ? " err" : r.note && !remote ? " warn" : "");
+  modeNote.textContent = modeErr || [!remote && r.note, conn].filter(Boolean).join(" ");
 }
 
 // ---- scenarios --------------------------------------------------------

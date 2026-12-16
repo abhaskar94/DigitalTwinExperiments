@@ -52,6 +52,9 @@ class System:
         self.client = {"name": "", "hb": None, "closed_loop": False}
         self.opcua_endpoint = None
         self.opcua_secure = False
+        self.opcua_connections = 0   # open OPC UA connections, set by the OPC UA server
+        self.hold_here = False       # True: the operator keeps the setpoints; a connecting client only reads
+        self.on_disconnect = None    # set by the OPC UA server: closes every client connection
         self._reset_plant()
         self._stop = False
         self._wall_rate = 0.0
@@ -120,11 +123,10 @@ class System:
             raise ValueError(f"{label} must be between {lo:g} and {hi:g} {unit}")
         with self.lock:
             if field in SP_FIELDS and source == "opcua" and self.mode != "remote":
-                raise PermissionError("The plant is in Local mode: the operator holds the setpoints")
+                raise PermissionError("The setpoints are set on the simulation's screen (Local)")
             if field in SP_FIELDS and source == "hmi" and self.mode == "remote":
                 who = self.client["name"] or "an OPC UA client"
-                raise ValueError(f"Remote mode: {who} holds the pump and bath setpoints. "
-                                 "Switch Control mode to Local to set them here.")
+                raise ValueError(f"{who} sets the pump and bath setpoints. Disconnect the client to set them here.")
             old = getattr(self.plant, field)
             if field in ("pump_sp", "bath_sp"):
                 self.plant.set_inputs(**{field: v})
@@ -135,15 +137,45 @@ class System:
         return v
 
     # ---- Local / Remote -----------------------------------------------
+    # Who sets the pump and bath setpoints. A client that connects and heartbeats takes them (mode "remote"),
+    # unless the operator keeps them here. The operator can always take them back: the client is disconnected and,
+    # when it reconnects, it can only read until the operator lets a client take them again.
     def set_mode(self, mode):
+        """Kept for the API: "local" = take the setpoints back here, "remote" = let a client take them."""
         if mode not in ("local", "remote"):
             raise ValueError("Mode must be local or remote")
+        if mode == "local":
+            self.take_back()
+        else:
+            self.release()
+
+    def take_back(self):
+        """The operator takes the setpoints: any OPC UA client is disconnected and may then only read."""
         with self.lock:
-            if mode != self.mode:
-                self.mode = mode
+            who = self.client["name"] or "The OPC UA client"
+            had = self.mode == "remote"
+            self.mode, self.hold_here = "local", True
+            self.client.update(hb=None, closed_loop=False)
+            self.mode_note = f"{who} was disconnected." if had else ""
+            self.log.append((self.plant.t, f"{who} disconnected: setpoints set here" if had else "Setpoints kept here"))
+            drop = self.on_disconnect if had else None
+        if drop:
+            drop()
+
+    def release(self):
+        """Let a client take the setpoints: the next client heartbeat hands them over."""
+        with self.lock:
+            if self.hold_here:
+                self.hold_here = False
                 self.mode_note = ""
-                self.client["hb"] = None      # the watchdog starts again with the next heartbeat
-                self.log.append((self.plant.t, "Control mode Remote" if mode == "remote" else "Control mode Local"))
+                self.log.append((self.plant.t, "A client may take the setpoints"))
+            if self.client_active():
+                self._hand_to_client()
+
+    def _hand_to_client(self):
+        if self.mode != "remote":
+            self.mode, self.mode_note = "remote", ""
+            self.log.append((self.plant.t, f"{self.client['name'] or 'OPC UA client'} took the setpoints"))
 
     def client_update(self, name=None, heartbeat=False, closed_loop=None):
         with self.lock:
@@ -151,6 +183,8 @@ class System:
                 self.client["name"] = str(name)[:60]
             if heartbeat:
                 self.client["hb"] = time.monotonic()
+                if self.mode == "local" and not self.hold_here:
+                    self._hand_to_client()
             if closed_loop is not None:
                 self.client["closed_loop"] = bool(closed_loop)
 
@@ -164,14 +198,15 @@ class System:
             self.mode = "local"
             self.client["hb"] = None
             self.client["closed_loop"] = False
-            self.mode_note = f"{who} stopped responding, so the plant went back to Local. The setpoints stay where they were."
-            self.log.append((self.plant.t, "Remote client lost: back to Local"))
+            self.mode_note = f"{who} stopped responding, so the setpoints came back here. They stay where they were."
+            self.log.append((self.plant.t, f"{who} lost: setpoints set here"))
 
     def remote_state(self):
         active = self.client_active()
         return {"client": self.client["name"], "active": active,
                 "closed_loop": bool(self.mode == "remote" and active and self.client["closed_loop"]),
-                "note": self.mode_note, "endpoint": self.opcua_endpoint, "secure": self.opcua_secure}
+                "note": self.mode_note, "endpoint": self.opcua_endpoint, "secure": self.opcua_secure,
+                "hold_here": self.hold_here, "connections": self.opcua_connections}
 
     def opc_values(self):
         """Everything the OPC UA server publishes, read under the lock in one go."""
@@ -180,6 +215,7 @@ class System:
             return {"t": p.t, "epoch0": self.epoch0, "speed": self.speed, "paused": self.paused, "mode": self.mode,
                     "inputs": {"pump_sp": p.pump_sp, "bath_sp": p.bath_sp, "CA0": p.CA0, "Tin": p.Tin, "act": p.act},
                     "meas": dict(m), "truth": dict(tr), "client_active": self.client_active(),
+                    "connections": self.opcua_connections,
                     "closed_loop": self.remote_state()["closed_loop"]}
 
     def set_speed(self, speed):

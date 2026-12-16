@@ -6,14 +6,17 @@ operator has the plant in Remote. In Local the server refuses those writes (BadU
 
 Address space, namespace "urn:digitaltwin:flowreactor":
   Objects/R101/
-    Setpoints/     P101_FlowSP, TC101_BathSP                       (writable in Remote)
+    Setpoints/     P101_FlowSP, TC101_BathSP      THE TWO TAGS A CONTROLLER WRITES (accepted in Remote)
     Measurements/  FT101_Flow, TT101_Bath, TT102_Outlet, AT101_A..D
     Disturbances/  FeedConcA, FeedTemp, ReagentActivity             (set on the HMI only)
     Simulation/    PlantTime, Speed, Paused, True_A..D, True_Outlet, HottestPoint
-    Control/       Mode ("Local"/"Remote"), ClientActive, ClosedLoop (read only)
+    Control/       Mode ("Local"/"Remote"), SetpointWritesAccepted, ClientActive, ClosedLoop, Connections (read only)
                    ClientName, ClientHeartbeat, ClientClosedLoop    (written by the client)
-A client that holds the plant in Remote writes ClientHeartbeat (any changing number) at least every
-few seconds; if it stops for 15 s the plant goes back to Local. Source timestamps are plant time.
+A client takes the setpoints by writing ClientHeartbeat (any changing number, at least every few seconds):
+the first heartbeat switches the plant to Remote, unless the operator keeps the setpoints on the screen. If the
+heartbeat stops for 15 s the plant goes back to Local. The operator's "Disconnect client" closes every client
+connection and keeps the setpoints on the screen; a client that reconnects can then only read until the operator
+lets a client take them again. Source timestamps are plant time.
 
 Security: off by default (SecurityPolicy None, anonymous), which is fine on localhost. With secure=True
 (run_hmi.py --secure) the endpoints are signed and encrypted and every client logs in with a username and
@@ -37,8 +40,8 @@ D, S, B, U = ua.VariantType.Double, ua.VariantType.String, ua.VariantType.Boolea
 
 # folder, browse name, description, unit, low, high, variant type, getter(values) -> value
 TAGS = [
-    ("Setpoints", "P101_FlowSP", "P-101 feed pump flow setpoint", "mL/min", 0.0, plant_mod.PUMP_MAX, D, lambda v: v["inputs"]["pump_sp"]),
-    ("Setpoints", "TC101_BathSP", "TC-101 bath temperature setpoint", "°C", plant_mod.BATH_MIN, plant_mod.BATH_MAX, D, lambda v: v["inputs"]["bath_sp"]),
+    ("Setpoints", "P101_FlowSP", "SETPOINT to write: P-101 feed pump flow. Accepted while SetpointWritesAccepted is True (Mode Remote)", "mL/min", 0.0, plant_mod.PUMP_MAX, D, lambda v: v["inputs"]["pump_sp"]),
+    ("Setpoints", "TC101_BathSP", "SETPOINT to write: TC-101 bath temperature. Accepted while SetpointWritesAccepted is True (Mode Remote)", "°C", plant_mod.BATH_MIN, plant_mod.BATH_MAX, D, lambda v: v["inputs"]["bath_sp"]),
     ("Measurements", "FT101_Flow", "FT-101 feed flow", "mL/min", 0.0, plant_mod.PUMP_MAX, D, lambda v: v["meas"]["FT101_flow"]),
     ("Measurements", "TT101_Bath", "TT-101 bath temperature", "°C", 0.0, 160.0, D, lambda v: v["meas"]["TT101_bath"]),
     ("Measurements", "TT102_Outlet", "TT-102 reactor outlet temperature", "°C", 0.0, 160.0, D, lambda v: v["meas"]["TT102_outlet"]),
@@ -58,12 +61,23 @@ TAGS = [
     ("Simulation", "True_D", "True impurity D at the outlet", "mol/L", 0.0, 8.0, D, lambda v: v["truth"]["D"]),
     ("Simulation", "True_Outlet", "True outlet temperature", "°C", 0.0, 160.0, D, lambda v: v["truth"]["T_out"]),
     ("Simulation", "HottestPoint", "Hottest point in the coil", "°C", 0.0, 160.0, D, lambda v: v["truth"]["T_max"]),
-    ("Control", "Mode", "Local: the operator holds the setpoints. Remote: an OPC UA client may write them.", None, None, None, S,
+    ("Control", "Mode", "Local: the setpoints are set on the simulation's screen. Remote: an OPC UA client writes them.", None, None, None, S,
      lambda v: "Remote" if v["mode"] == "remote" else "Local"),
+    ("Control", "SetpointWritesAccepted", "True when writes to the Setpoints folder are accepted (Mode Remote)", None, None, None, B,
+     lambda v: v["mode"] == "remote"),
+    ("Control", "Connections", "Open OPC UA client connections", "", None, None, D, lambda v: float(v["connections"])),
     ("Control", "ClientActive", "A client has written ClientHeartbeat in the last 15 s", None, None, None, B, lambda v: bool(v["client_active"])),
     ("Control", "ClosedLoop", "Remote, client active and running its controller", None, None, None, B, lambda v: bool(v["closed_loop"])),
 ]
 SETPOINTS = {"P101_FlowSP": "pump_sp", "TC101_BathSP": "bath_sp"}
+FOLDER_DESC = {
+    "Setpoints": "The setpoints a controller writes: P101_FlowSP (feed pump flow) and TC101_BathSP (bath temperature). "
+                 "Accepted while Control/SetpointWritesAccepted is True.",
+    "Measurements": "Instrument readings, with their lags, delays and noise. Read only.",
+    "Disturbances": "Feed and reagent conditions, set on the simulation's screen. Read only.",
+    "Simulation": "Plant time, speed and the true values without instrument delay or noise. Read only.",
+    "Control": "Who sets the setpoints, and the tags a client writes to hold them (ClientName, ClientHeartbeat, ClientClosedLoop).",
+}
 CLIENT_TAGS = [("ClientName", "Name of the client holding Remote (written by the client)", S, ""),
                ("ClientHeartbeat", "Counter the client changes every few seconds while it is connected", U, 0),
                ("ClientClosedLoop", "The client sets this True while its controller writes the setpoints", B, False)]
@@ -113,6 +127,9 @@ class PlantOpcServer:
         for folder, name, desc, unit, lo, hi, vt, get in TAGS:
             if folder not in folders:
                 folders[folder] = await root.add_folder(idx, folder)
+                if folder in FOLDER_DESC:
+                    await folders[folder].write_attribute(ua.AttributeIds.Description,
+                                                          ua.DataValue(ua.Variant(ua.LocalizedText(FOLDER_DESC[folder]))))
             node = await folders[folder].add_variable(ua.NodeId(f"R101.{folder}.{name}", idx), name,
                                                       ua.Variant(False if vt == B else "" if vt == S else 0.0, vt))
             await node.write_attribute(ua.AttributeIds.Description, ua.DataValue(ua.Variant(ua.LocalizedText(desc))))
@@ -134,6 +151,8 @@ class PlantOpcServer:
         self.sp_nodes = {self.nodes[n][0].nodeid: f for n, f in SETPOINTS.items()}
         self._guard_writes(srv)
         async with srv:
+            loop = asyncio.get_running_loop()
+            self.system.on_disconnect = lambda: loop.call_soon_threadsafe(self._disconnect_all, srv)
             self.ready.set()
             while True:
                 await self._publish(srv)
@@ -176,7 +195,14 @@ class PlantOpcServer:
 
         svc.write = guarded
 
+    @staticmethod
+    def _disconnect_all(srv):
+        """Close every client connection (the operator took the setpoints back)."""
+        for transport in list(srv.iserver.asyncio_transports):
+            transport.close()
+
     async def _publish(self, srv):
+        self.system.opcua_connections = len(srv.iserver.asyncio_transports)
         v = self.system.opc_values()
         stamp = dt.datetime.fromtimestamp(v["epoch0"] + v["t"], UTC)
         now = dt.datetime.now(UTC)

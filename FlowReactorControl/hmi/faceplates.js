@@ -11,9 +11,15 @@ export const FP = [
 ];
 
 export function faceplates(root, { stack = false, onWrite = () => {} } = {}) {
-  root.innerHTML = `<div data-g="equip"></div><div class="group-title">Feed and reagent (disturbances)</div><div data-g="dist"></div>
+  root.innerHTML = `<div class="fp-held${stack ? " stack" : ""}" hidden><span class="who"></span>
+      <button class="btn small" type="button" title="Disconnect the OPC UA client and set the pump and bath setpoints here">Disconnect client</button></div>
+    <div data-g="equip"></div><div class="group-title">Feed and reagent (disturbances)</div><div data-g="dist"></div>
     <div class="fp-status" role="status" aria-live="polite"></div>`;
-  const status = root.querySelector(".fp-status");
+  const status = root.querySelector(".fp-status"), heldBar = root.querySelector(".fp-held");
+  heldBar.querySelector("button").onclick = async () => {
+    try { await post("/api/take-back"); say("Client disconnected. The pump and bath setpoints are set here.", "ok"); }
+    catch (err) { say(err.message, "err"); }
+  };
   const rows = FP.map(f => ({ ...f }));
   let built = false, timer;
   const say = (text, kind) => {
@@ -70,14 +76,17 @@ export function faceplates(root, { stack = false, onWrite = () => {} } = {}) {
     reset() { for (const f of rows) { f.dirty = false; f.input && f.input.classList.remove("bad"); } say(""); },
     update(s) {
       if (!built) build(s);
-      const held = s.mode === "remote";
+      const held = s.mode === "remote", who = (s.remote && s.remote.client) || "An OPC UA client";
+      heldBar.hidden = !held;
+      if (held) heldBar.querySelector(".who").innerHTML = stack ? `Set by <b></b> over OPC UA` : `Pump and bath set by <b></b> over OPC UA`;
+      if (held) heldBar.querySelector(".who b").textContent = who;
       for (const f of rows) {
         f.current = s.inputs[f.field];
         if (f.group === "equip") {
           const was = f.input.disabled;
           f.el.querySelectorAll("input, button").forEach(c => { c.disabled = held; });
           f.el.classList.toggle("held", held);
-          f.input.title = held ? `Remote: ${(s.remote && s.remote.client) || "an OPC UA client"} holds this setpoint. Switch Control mode to Local to set it here.`
+          f.input.title = held ? `Set by ${who} over OPC UA. Disconnect the client to set it here.`
             : `Range ${f.lim.lo}–${f.lim.hi} ${f.lim.unit}`;
           if (held && !was) f.dirty = false;
         }
