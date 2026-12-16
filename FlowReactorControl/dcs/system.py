@@ -1,4 +1,4 @@
-"""Control-system layer around the plant: clock, operator inputs, alarms, historian. No control."""
+"""The simulation around the plant: clock, inputs, scenarios, OPC UA access, historian. No control."""
 import math
 import threading
 import time
@@ -24,15 +24,13 @@ WRITABLE = {
     "act": ("Reagent activity", "×", 0.3, 2.0),
 }
 
-# Critical quality attributes at the outlet, read by the FTIR analyser AT-101
-CQAS = [
-    {"key": "B", "tag": "AT-101B", "name": "Product B (assay)", "unit": "mol/L", "lo": 1.38, "hi": None, "target": 1.43},
-    {"key": "A", "tag": "AT-101A", "name": "Residual A (starting material)", "unit": "mol/L", "lo": None, "hi": 1.60, "target": None},
-    {"key": "C", "tag": "AT-101C", "name": "Impurity C (over-reaction)", "unit": "mol/L", "lo": None, "hi": 1.40, "target": None},
-    {"key": "D", "tag": "AT-101D", "name": "Impurity D (dimer)", "unit": "mol/L", "lo": None, "hi": 0.60, "target": None},
+# What the FTIR analyser AT-101 reads at the outlet
+ANALYTES = [
+    {"key": "B", "tag": "AT-101B", "name": "Product B", "unit": "mol/L"},
+    {"key": "A", "tag": "AT-101A", "name": "Residual A (starting material)", "unit": "mol/L"},
+    {"key": "C", "tag": "AT-101C", "name": "Impurity C (over-reaction)", "unit": "mol/L"},
+    {"key": "D", "tag": "AT-101D", "name": "Impurity D (dimer)", "unit": "mol/L"},
 ]
-NEAR = 0.03          # "near limit" band, fraction of the limit
-TT102_HIGH = 145.0
 
 WATCHDOG_S = 15.0     # Remote falls back to Local when a client that was heartbeating stops for this long (wall seconds)
 SP_FIELDS = ("pump_sp", "bath_sp")
@@ -64,7 +62,6 @@ class System:
         self.plant = Plant(seed=self.seed, **DEFAULTS)
         self.epoch0 = float(math.floor(time.time()))   # plant clock: wall time at reset, then runs at sim speed
         self.hist = deque(maxlen=HIST_ROWS)
-        self.alarms = {}             # id -> {id, text, severity, since, acked}
         self.events = []
         self.log = deque(maxlen=LOG_ROWS)   # (t, text): operator writes and scenario steps, drawn on the trends
         self._next_hist = 0.0
@@ -97,7 +94,6 @@ class System:
                         if self.plant.t >= self._next_hist:
                             self._meas = self.plant.measurements()
                             self._record()
-                            self._update_alarms()
                     if steps:
                         self._meas = self.plant.measurements()
                 except Exception as e:
@@ -219,12 +215,6 @@ class System:
                 raise ValueError("Unknown scenario")
             self.events.sort(key=lambda e: e[0])
 
-    def acknowledge(self, alarm_id=None):
-        with self.lock:
-            for a in self.alarms.values():
-                if alarm_id is None or a["id"] == alarm_id:
-                    a["acked"] = True
-
     # ---- internals ----------------------------------------------------
     def _apply_events(self):
         while self.events and self.events[0][0] <= self.plant.t:
@@ -241,39 +231,6 @@ class System:
                           tr["A"], tr["B"], tr["C"], tr["D"], tr["T_out"], tr["T_max"]))
         self._next_hist = p.t + HIST_EVERY_S
 
-    def _cqa_status(self, c, v):
-        if c["lo"] is not None and v < c["lo"]:
-            return "out"
-        if c["hi"] is not None and v > c["hi"]:
-            return "out"
-        if c["lo"] is not None and v < c["lo"] * (1 + NEAR):
-            return "near"
-        if c["hi"] is not None and v > c["hi"] * (1 - NEAR):
-            return "near"
-        return "ok"
-
-    def _update_alarms(self):
-        m = self._meas
-        active = {}
-        for c in CQAS:
-            v = m["AT101_" + c["key"]]
-            if self._cqa_status(c, v) == "out":
-                side = "low" if c["lo"] is not None and v < c["lo"] else "high"
-                lim = c["lo"] if side == "low" else c["hi"]
-                active[f"{c['tag']}-{side}"] = (f"{c['name']} {side}: {v:.3f} {c['unit']} (limit {lim:g})", "high")
-        if m["TT102_outlet"] > TT102_HIGH:
-            active["TT-102-high"] = (f"Reactor outlet temperature high: {m['TT102_outlet']:.1f} °C (limit {TT102_HIGH:g})", "high")
-        if m["FT101_flow"] < 1.0:
-            active["FT-101-low"] = ("Feed pump stopped: no flow through the reactor", "low")
-        for k in list(self.alarms):
-            if k not in active:
-                del self.alarms[k]
-        for k, (text, sev) in active.items():
-            if k in self.alarms:
-                self.alarms[k]["text"] = text
-            else:
-                self.alarms[k] = {"id": k, "text": text, "severity": sev, "since": self.plant.t, "acked": False}
-
     # ---- what the screens read ----------------------------------------
     def snapshot(self, spark_window=1800, spark_points=120):
         with self.lock:
@@ -287,19 +244,17 @@ class System:
             step = max(1, math.ceil(len(rows) / spark_points))
             rows = rows[::step]
             idx = {c: i for i, c in enumerate(HIST_COLS)}
-            cqas = []
-            for c in CQAS:
-                v = m["AT101_" + c["key"]]
-                cqas.append({**c, "value": v, "true": tr[c["key"]], "status": self._cqa_status(c, v),
-                             "spark": [round(r[idx[c["key"] + "_meas"]], 4) for r in rows],
-                             "spark_t": [round(r[0], 1) for r in rows]})
+            analyser = []
+            for c in ANALYTES:
+                analyser.append({**c, "value": m["AT101_" + c["key"]], "true": tr[c["key"]],
+                                 "spark": [round(r[idx[c["key"] + "_meas"]], 4) for r in rows],
+                                 "spark_t": [round(r[0], 1) for r in rows]})
             nxt = self.events[0] if self.events else None
             return {
                 "t": p.t, "epoch0": self.epoch0, "speed": self.speed, "speeds": SPEEDS, "paused": self.paused, "mode": self.mode, "remote": self.remote_state(),
                 "inputs": {"pump_sp": p.pump_sp, "bath_sp": p.bath_sp, "CA0": p.CA0, "Tin": p.Tin, "act": p.act},
                 "limits": {k: {"label": v[0], "unit": v[1], "lo": v[2], "hi": v[3]} for k, v in WRITABLE.items()},
-                "meas": m, "truth": tr, "cqas": cqas,
-                "alarms": sorted(self.alarms.values(), key=lambda a: a["since"]),
+                "meas": m, "truth": tr, "analyser": analyser,
                 "message": self.message,
                 "next_event": {"t": nxt[0], "note": nxt[3]} if nxt else None,
                 "events_pending": len(self.events),

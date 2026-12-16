@@ -6,7 +6,6 @@
   --ok: #4fc58a; --warn: #f2b33d; --bad: #f2645f; --info: #5aa9ff;
   --accent-text: #ffd84d; --input-bg: var(--input-bg); --process-bg: #081020; --svg-card: #0d1626; --svg-value: #ffffff;
   --shadow: rgba(0,0,0,.5); --backdrop: rgba(4,8,16,.7);
-  --alarm-text: #ffd9d7; --alarm-bg: #4a1517; --alarm-bg-2: #2a0f12;
   --grid: #22314d; --grid-2: #17253a; --axis: #9aa8bf; --cross: #c7d0dc; --meas: #58aaff; --pred: #f08a4b;
   --event: rgba(255,216,77,.7); --logo-tile: transparent;
   color-scheme: dark;
@@ -43,9 +42,6 @@ button, input { font: inherit; color: inherit; }
 .btn:hover { background: var(--raise); }
 .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
 .btn.primary:hover { filter: brightness(1.06); }
-.btn.alarm { border-color: var(--bad); color: var(--alarm-text); }
-.btn.alarm.unacked { background: var(--alarm-bg); animation: blink 1.2s steps(2, start) infinite; }
-@keyframes blink { 50% { background: var(--alarm-bg-2); } }
 .btn:focus-visible, .seg button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* layout */
@@ -86,6 +82,7 @@ main { padding: 14px 18px 18px; display: grid; gap: 14px; }
 
 /* mode panel */
 .modes { display: grid; gap: 8px; }
+.ep { margin: 0 0 6px; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; user-select: all; }
 .mode { text-align: left; background: var(--panel-2); border: 1px solid var(--border-2); border-radius: 8px;
   padding: 10px 12px; cursor: pointer; display: flex; gap: 10px; align-items: center; }
 .mode:hover { background: var(--raise); }
@@ -104,21 +101,8 @@ main { padding: 14px 18px 18px; display: grid; gap: 14px; }
   padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); margin-bottom: 10px; }
 .cqa .nm { font-size: 13px; } .cqa .tg { font-family: var(--mono); font-size: 11.5px; color: var(--dim); margin-left: 6px; }
 .cqa .val { font-size: 22px; font-weight: 600; } .cqa .val small { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 4px; }
-.cqa .lim { font-size: 12px; color: var(--muted); }
 .cqa canvas { width: 160px; height: 46px; grid-row: span 3; }
-.chip { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 999px; margin-left: 8px; vertical-align: 3px; }
-.chip.ok { background: rgba(79,197,138,.14); color: var(--ok); }
-.chip.near { background: rgba(242,179,61,.16); color: var(--warn); }
-.chip.out { background: rgba(242,100,95,.18); color: var(--bad); }
-.cqa.out { border-color: rgba(242,100,95,.6); } .cqa.near { border-color: rgba(242,179,61,.5); }
 
-/* alarm drawer */
-.drawer { position: absolute; right: 18px; top: 62px; width: 440px; max-width: calc(100vw - 36px); z-index: 10;
-  background: var(--panel); border: 1px solid var(--border-2); border-radius: var(--radius); box-shadow: 0 12px 32px var(--shadow); }
-.drawer[hidden] { display: none; }
-.drawer .item { display: flex; gap: 10px; padding: 10px 14px; border-top: 1px solid var(--border); align-items: flex-start; }
-.drawer .item .when { color: var(--dim); font-size: 12px; font-family: var(--mono); }
-.drawer .empty { padding: 14px; color: var(--muted); border-top: 1px solid var(--border); }
 
 /* process graphic text */
 .svg-t { fill: var(--text); font-size: 15px; font-weight: 600; }
@@ -186,9 +170,7 @@ main.fit .row3 { flex: none; }
 .cqa .info { min-width: 0; }
 .cqa .nm { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cqa .val { font-size: 17px; }
-.cqa .chip { margin-left: 6px; vertical-align: 2px; }
-.cqa .lim { font-size: 11.5px; color: var(--muted); margin-left: 8px; white-space: nowrap; }
-.cqa canvas { width: 150px; height: 38px; grid-row: auto; }
+.cqa .cqa canvas { width: 150px; height: 38px; grid-row: auto; }
 
 /* trends fill the window */
 main.fit .trend-grid { flex: 2; min-height: 0; grid-auto-rows: minmax(0, 1fr); }
@@ -337,7 +319,6 @@ body.panning, body.panning .trend.sm canvas { cursor: grabbing; user-select: non
   --ok: #1e9a5a; --warn: #b26f00; --bad: #d23f3a; --info: #2c78d4;
   --input-bg: #ffffff; --process-bg: #e4eaf2; --svg-card: #ffffff; --svg-value: #172231;
   --shadow: rgba(20,35,60,.18); --backdrop: rgba(20,30,45,.45);
-  --alarm-text: #8a1f1b; --alarm-bg: #fbd9d7; --alarm-bg-2: #fff1f0;
   --grid: #dbe2ec; --grid-2: #e9eef5; --axis: #52627a; --cross: #52627a; --meas: #2b7fe0; --pred: #dd5f14;
   --event: rgba(178,111,0,.75); --logo-tile: #101a2c;
   color-scheme: light;
@@ -381,26 +362,21 @@ body.home-page main.home { flex: 1; align-content: center; }
 /* keep the plant header on one line at laptop widths: drop the labels that repeat what the page shows */
 @media (max-width: 1500px) {
   #top { gap: 8px; }
-  #top .brand .sub, #top .pill .k { display: none; }
+  #top .brand .sub { display: none; }
 }
+@media (max-width: 1250px) { #top .pill .k { display: none; } }
 @media (max-width: 1500px) {
   #top { padding-left: 12px; padding-right: 12px; }
   #top .brand { margin-right: 0; }
   #top .site-nav a { padding: 6px 8px; }
 }
-/* below 1300 px the logo alone stands for the name (it still links Home) */
-@media (max-width: 1300px) { #top .brand .name { display: none; } }
+/* below 1080 px the logo alone stands for the name (it still links the overview) */
+@media (max-width: 1080px) { #top .brand .name { display: none; } }
 .home.one .home-card { min-height: 0; }
 body.home-page #top .brand .name, body.home-page #top .brand .sub { display: block; }
-/* open / closed loop light in the plant header */
-.pill.loop { gap: 6px; }
-.pill.loop.closed { border-color: var(--ok); }
 .home-status .dot { vertical-align: middle; margin-right: 2px; }
-/* below 1500 px the plant header shows the logo without the name (the logo still links Home) and tighter speed buttons */
-@media (max-width: 1500px) {
-  body:not(.home-page) #top .brand .name { display: none; }
-  #top .seg button { padding: 5px 8px; }
-}
+/* below 1500 px tighter speed buttons */
+@media (max-width: 1500px) { #top .seg button { padding: 5px 8px; } }
 
 /* Remote mode: the OPC UA client holds the pump and bath setpoints */
 .note.warn { color: var(--warn); }

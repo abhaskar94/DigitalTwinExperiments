@@ -1,4 +1,4 @@
-# Flow reactor digital twin
+# Flow reactor simulation
 
 A simulated flow-chemistry plant: a 100 mL coil reactor in a heated bath, fed by a pump and watched by an inline
 Fourier-transform infrared (FTIR) analyser, with a browser-based human–machine interface (HMI) to run it.
@@ -26,9 +26,13 @@ see [Run it as a service](../README.md#run-a-twin-as-a-service).
 
 ## The screens
 
+The screens show the process, not a control room: there are no alarms, quality limits or loop states. Those belong to
+whatever controls the simulation.
+
 - **Overview** (`/`): a 3-D process graphic (the coil turns are coloured by product concentration in each model cell),
-  setpoints for the pump, bath and disturbances, the control mode (Local or Remote), test scenarios, and the critical
-  quality attributes (CQAs) with short trends. Every header links Overview and Trends and has a light/dark switch.
+  the inputs (pump and bath setpoints, and the feed and reagent disturbances), the OPC UA server with who sets the
+  setpoints, disturbance scenarios, and the analyser's four readings with short trends. Every header links Overview and
+  Trends and has a light/dark switch.
 - **Trends**: three columns. Step changes on the left (type a value or click a step); **inputs** in the middle (pump and
   bath setpoints with their readings, and the feed and reagent disturbances); **outputs** on the right (product B, residual A,
   impurities C and D, outlet and coil temperatures). Pick up to 5 trends per column with the tick boxes. Each change is marked
@@ -37,8 +41,9 @@ see [Run it as a service](../README.md#run-a-twin-as-a-service).
 - **Download CSV**: every 2 s sample in the chosen window, with a timestamp, every input and reading, the true values and the
   setpoint changes.
 - **Model** (button in the header): the equations, the instruments and every parameter, read from the code that runs.
-- **Control mode**: **Local**, the operator sets the pump and bath setpoints; **Remote**, an OPC UA client may write them and
-  the setpoint boxes on the screens are locked. The header shows Open loop, Remote (no client or loop open) or Closed loop.
+- **Who sets the pump and bath setpoints** (OPC UA server panel): **This screen** (OPC UA mode `Local`; clients can only
+  read) or **OPC UA client** (mode `Remote`; a client may write them and the setpoint boxes on the screens are locked).
+  The panel shows the server address and whether a client is connected.
 - Speed: pause, 1×, 10×, 60× or 300× real time.
 
 ## OPC UA server
@@ -120,6 +125,12 @@ Equipment and instruments:
 
 All noise comes from a seeded generator, so runs repeat exactly. Integration is fourth-order Runge–Kutta (RK4) with automatic substeps.
 
+## A control problem to try
+
+The simulation has no quality limits of its own. One way to pose the control problem, used in `studies/open_loop.py`:
+hold product B at about 1.43 mol/L (at least 1.38) while residual A stays at or below 1.60, impurity C at or below 1.40
+and impurity D at or below 0.60 mol/L, against the feed and reagent disturbances, using only the pump and bath setpoints.
+
 ## References
 
 The reaction scheme and the kinetic and thermal parameters come from the literature. The reactor as a coil of 10 cells
@@ -140,7 +151,7 @@ The same list is in the HMI's Model panel (`sim/describe.py`).
 | Folder | Contents |
 |---|---|
 | `sim/` | `model.py` (kinetics, balances, steady state), `plant.py` (equipment, instruments, disturbances) |
-| `dcs/` | `system.py` (plant clock, setpoints, Local/Remote, scenarios, alarms, historian), `server.py` (web server and JSON API), `opcua_server.py` (OPC UA server), `opcua_security.py` (optional encryption and user login) |
+| `dcs/` | `system.py` (plant clock, setpoints, Local/Remote, scenarios, historian), `server.py` (web server and JSON API), `opcua_server.py` (OPC UA server), `opcua_security.py` (optional encryption and user login) |
 | `hmi/` | the screens (plain HTML, CSS and JavaScript, no build step) |
 | `tests/` | model checks |
 | `studies/` | offline studies |

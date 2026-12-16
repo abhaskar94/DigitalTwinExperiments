@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>R-101 flow reactor · Trends</title>
+<title>Flow reactor simulation · Trends</title>
 <script>document.documentElement.dataset.theme=(()=>{try{return localStorage.getItem("hmi-theme")||"dark"}catch(e){return "dark"}})()</script>
 <link rel="stylesheet" href="/hmi/style.css">
 </head>
@@ -53,7 +53,7 @@ let viewEnd = null;            // null = live (follow the newest data); otherwis
 const showTruth = document.getElementById("truth");
 
 // Every trend that can be shown. Inputs: what is set (equipment setpoints) or what arrives (disturbances).
-// Outputs: what the process makes, which control will have to hold.
+// Outputs: what the process makes, as the instruments read it.
 const TRENDS = {
   pump: { col: "in", title: "Feed pump P-101", tag: "setpoint", unit: "mL/min", d: 1, minSpan: 2,
     series: [{ k: "pump_sp", label: "Setpoint", c: 3, dash: [6, 4] }, { k: "flow", label: "FT-101", c: 0 }] },
@@ -66,17 +66,13 @@ const TRENDS = {
   tin: { col: "in", title: "Feed temperature", tag: "disturbance", unit: "°C", d: 1, minSpan: 2,
     series: [{ k: "Tin", label: "Feed T", c: 1 }] },
   B: { col: "out", title: "Product B", tag: "AT-101", unit: "mol/L", d: 3,
-    series: [{ k: "B_meas", label: "Measured", c: 0 }, { k: "B_true", label: "True", c: 0, truth: true }],
-    limits: [{ y: 1.38, label: "Low spec 1.38" }, { y: 1.43, label: "Target 1.43", color: getComputedStyle(document.documentElement).getPropertyValue("--axis").trim() }] },
+    series: [{ k: "B_meas", label: "Measured", c: 0 }, { k: "B_true", label: "True", c: 0, truth: true }] },
   A: { col: "out", title: "Residual A", tag: "AT-101", unit: "mol/L", d: 3,
-    series: [{ k: "A_meas", label: "Measured", c: 0 }, { k: "A_true", label: "True", c: 0, truth: true }],
-    limits: [{ y: 1.6, label: "Max 1.60" }] },
+    series: [{ k: "A_meas", label: "Measured", c: 0 }, { k: "A_true", label: "True", c: 0, truth: true }] },
   C: { col: "out", title: "Impurity C (over-reaction)", tag: "AT-101", unit: "mol/L", d: 3,
-    series: [{ k: "C_meas", label: "Measured", c: 0 }, { k: "C_true", label: "True", c: 0, truth: true }],
-    limits: [{ y: 1.4, label: "Max 1.40" }] },
+    series: [{ k: "C_meas", label: "Measured", c: 0 }, { k: "C_true", label: "True", c: 0, truth: true }] },
   D: { col: "out", title: "Impurity D (dimer)", tag: "AT-101", unit: "mol/L", d: 3,
-    series: [{ k: "D_meas", label: "Measured", c: 0 }, { k: "D_true", label: "True", c: 0, truth: true }],
-    limits: [{ y: 0.6, label: "Max 0.60" }] },
+    series: [{ k: "D_meas", label: "Measured", c: 0 }, { k: "D_true", label: "True", c: 0, truth: true }] },
   tout: { col: "out", title: "Outlet temperature", tag: "TT-102", unit: "°C", d: 1, minSpan: 2,
     series: [{ k: "T_out_meas", label: "TT-102", c: 0 }, { k: "T_out_true", label: "True", c: 0, truth: true }] },
   tmax: { col: "out", title: "Hottest point in the coil", tag: "model", unit: "°C", d: 1, minSpan: 2,
@@ -84,7 +80,7 @@ const TRENDS = {
 };
 const COLS = {
   in: { title: "Inputs", sub: "setpoints and disturbances", key: "r101-in", def: ["pump", "bath", "ca0", "act"] },
-  out: { title: "Outputs", sub: "what control will hold", key: "r101-out", def: ["B", "A", "C", "D"] },
+  out: { title: "Outputs", sub: "what the instruments read", key: "r101-out", def: ["B", "A", "C", "D"] },
 };
 for (const [id, c] of Object.entries(COLS)) {
   let saved = null;

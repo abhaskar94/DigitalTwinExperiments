@@ -104,9 +104,6 @@ def make_handler(system):
                 if url.path == "/api/scenario":
                     system.run_scenario(body.get("name"))
                     return self._json({"ok": True})
-                if url.path == "/api/ack":
-                    system.acknowledge(body.get("id"))
-                    return self._json({"ok": True})
                 if url.path == "/api/mode":
                     system.set_mode(body.get("mode"))
                     return self._json({"ok": True})

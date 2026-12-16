@@ -1,4 +1,4 @@
-// Shared by both screens: logo, header (clock, speed, alarms), live stream, helpers.
+// Shared by both screens: logo, header (plant time, speed, reset, model), live stream, helpers.
 import { openModel } from "./modelview.js";
 import { siteNav, themeButton, wireTheme } from "./theme.js";
 export const LOGO = `
@@ -59,45 +59,20 @@ export async function post(path, body) {
   return j;
 }
 
-// Local: the operator holds the pump and bath setpoints. Remote: an OPC UA client may write them.
-// Closed loop only when that client is alive and says its controller is running.
-export function loopState(s) {
-  const r = s.remote || {}, who = r.client || "the OPC UA client";
-  if (s.mode !== "remote") return { closed: false, remote: false, label: "Open loop",
-    detail: "Open loop, Local: you hold the pump and bath setpoints. Switch Control mode to Remote to let an OPC UA client write them." };
-  if (!r.active) return { closed: false, remote: true, label: "Remote, no client",
-    detail: "Remote: waiting for an OPC UA client. Until one connects, nobody changes the setpoints." };
-  if (r.closed_loop) return { closed: true, remote: true, label: "Closed loop",
-    detail: `Closed loop: ${who} writes the pump and bath setpoints.` };
-  return { closed: false, remote: true, label: "Remote, loop open",
-    detail: `Remote: ${who} is connected and may write the setpoints, but no controller is running.` };
-}
-
 export function buildHeader(page) {
   const el = document.getElementById("top");
   el.innerHTML = `
-    <a class="brand" href="/" title="Overview">${LOGO}<div><div class="name">R-101 flow reactor</div><div class="sub">Plant simulation</div></div></a>
+    <a class="brand" href="/" title="Overview">${LOGO}<div><div class="name">Flow reactor simulation</div></div></a>
     <span class="pill" title="Plant date and time"><span class="dot" id="h-live"></span><span class="k">Plant time</span><b class="num" id="h-clock">—</b></span>
     <div class="seg" role="group" aria-label="Simulation speed" id="h-speed"></div>
-    <span class="pill loop" id="h-loop"><span class="dot" id="h-loop-dot"></span><b id="h-loop-t">Open loop</b></span>
     <button class="btn small" id="h-reset" title="Back to the starting steady state; the trend history is cleared">Reset plant</button>
     <button class="btn small" id="h-model" title="The equations and parameters the simulation solves">Model</button>
     <span class="spacer"></span>
-    <button class="btn" id="h-alarms" aria-haspopup="true" aria-expanded="false">Alarms <b class="num" id="h-alarm-n">0</b></button>
     ${siteNav(page)}
     ${themeButton()}
-    <div class="drawer" id="h-drawer" hidden>
-      <header style="display:flex;align-items:center;padding:10px 14px;gap:8px"><b>Alarms</b>
-        <span class="spacer"></span><button class="btn" id="h-ackall">Acknowledge all</button></header>
-      <div id="h-list"></div>
-    </div>`;
+`;
   wireTheme();
-  const btn = document.getElementById("h-alarms"), drawer = document.getElementById("h-drawer");
-  btn.onclick = () => { drawer.hidden = !drawer.hidden; btn.setAttribute("aria-expanded", String(!drawer.hidden)); };
-  document.addEventListener("keydown", e => { if (e.key === "Escape") { drawer.hidden = true; btn.setAttribute("aria-expanded", "false"); } });
-  document.addEventListener("click", e => { if (!drawer.hidden && !drawer.contains(e.target) && e.target !== btn && !btn.contains(e.target)) { drawer.hidden = true; btn.setAttribute("aria-expanded", "false"); } });
   document.getElementById("h-model").onclick = openModel;
-  document.getElementById("h-ackall").onclick = () => post("/api/ack", {});
   document.getElementById("h-reset").onclick = async () => {
     if (!confirm("Reset the plant to its starting steady state? The trend history is cleared.")) return;
     await post("/api/reset", {});
@@ -124,23 +99,6 @@ function renderHeader(s) {
       else { await post("/api/speed", { speed: +b.dataset.v }); await post("/api/pause", { paused: false }); }
     });
   }
-  const lp = loopState(s), lpEl = document.getElementById("h-loop");
-  document.getElementById("h-loop-t").textContent = lp.label;
-  document.getElementById("h-loop-dot").className = "dot" + (lp.closed ? " ok" : lp.remote ? " warn" : "");
-  lpEl.classList.toggle("closed", lp.closed);
-  lpEl.title = lp.detail;
-  const n = s.alarms.length, unacked = s.alarms.some(a => !a.acked);
-  document.getElementById("h-alarm-n").textContent = n;
-  const ab = document.getElementById("h-alarms");
-  ab.classList.toggle("alarm", n > 0);
-  ab.classList.toggle("unacked", unacked);
-  const list = document.getElementById("h-list");
-  list.innerHTML = n ? s.alarms.map(a => `
-    <div class="item"><span class="dot ${a.severity === "high" ? "bad" : "warn"}" style="margin-top:6px"></span>
-      <div style="flex:1"><div>${a.text}</div><div class="when">since ${dayTime(a.since)}${a.acked ? " · acknowledged" : ""}</div></div>
-      ${a.acked ? "" : `<button class="btn" data-ack="${a.id}">Acknowledge</button>`}</div>`).join("")
-    : `<div class="empty">No active alarms.</div>`;
-  list.querySelectorAll("[data-ack]").forEach(b => b.onclick = () => post("/api/ack", { id: b.dataset.ack }));
 }
 
 export function connect(onState) {

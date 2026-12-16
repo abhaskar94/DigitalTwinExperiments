@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>R-101 flow reactor · Overview</title>
+<title>Flow reactor simulation · Overview</title>
 <script>document.documentElement.dataset.theme=(()=>{try{return localStorage.getItem("hmi-theme")||"dark"}catch(e){return "dark"}})()</script>
 <link rel="stylesheet" href="/hmi/style.css">
 </head>
@@ -14,16 +14,18 @@
 
   <div class="row3">
     <section class="card" aria-labelledby="fp-h">
-      <header><h2 id="fp-h">Setpoints</h2><span class="hint">Type a value, Enter to apply, Esc to cancel</span></header>
+      <header><h2 id="fp-h">Inputs</h2><span class="hint">Type a value, Enter to apply, Esc to cancel</span></header>
       <div class="body" id="fp"></div>
     </section>
 
     <section class="card" aria-labelledby="mode-h">
-      <header><h2 id="mode-h">Control mode</h2></header>
+      <header><h2 id="mode-h">OPC UA server</h2></header>
       <div class="body">
-        <div class="modes" id="modes"></div>
+        <p class="ep num" id="opc-ep"></p>
+        <div class="group-title" id="modes-h">Pump and bath setpoints set by</div>
+        <div class="modes" id="modes" role="group" aria-labelledby="modes-h"></div>
         <p class="note" id="mode-note"></p>
-        <div class="group-title">Test scenarios</div>
+        <div class="group-title">Disturbance scenarios</div>
         <div class="scn">
           <button class="btn" data-scn="feed_dip" title="Feed concentration falls 6% now and recovers after 2 hours of plant time">Feed dip −6%, 2 h</button>
           <button class="btn" data-scn="activity_drift" title="Reagent activity falls 10% over one hour of plant time and stays there">Activity drift −10%</button>
@@ -34,15 +36,15 @@
     </section>
 
     <section class="card" aria-labelledby="cqa-h">
-      <header><h2 id="cqa-h">Quality (CQAs)</h2><span class="hint">FTIR AT-101, last 30 min</span>
-        <a class="right btn small" href="/trends">All trends</a></header>
+      <header><h2 id="cqa-h">Analyser AT-101</h2><span class="hint">FTIR at the outlet, last 30 min</span>
+        <a class="right btn small" href="/trends">Trends</a></header>
       <div class="body" id="cqas"></div>
     </section>
   </div>
 </main>
 
 <script type="module">
-import { buildHeader, connect, post, fmt, clock, tod, loopState } from "/hmi/common.js";
+import { buildHeader, connect, post, fmt, tod } from "/hmi/common.js";
 import { processSVG, updateProcess } from "/hmi/process.js";
 import { sparkline } from "/hmi/chart.js";
 import { faceplates } from "/hmi/faceplates.js";
@@ -60,10 +62,11 @@ function bindFocus() {
   focusBound = true;
 }
 
-// ---- modes ------------------------------------------------------------
+// ---- OPC UA: who sets the pump and bath setpoints ------------------------
+// "local" and "remote" are the plant's mode names (OPC UA tag Control/Mode); the screen says it in plain words.
 const MODES = [
-  { id: "local", t: "Local", d: "You set the pump and bath setpoints" },
-  { id: "remote", t: "Remote", d: "An OPC UA client sets them" },
+  { id: "local", t: "This screen", d: "Clients read only" },
+  { id: "remote", t: "OPC UA client", d: "A client writes them" },
 ];
 const modesEl = document.getElementById("modes"), modeNote = document.getElementById("mode-note");
 modesEl.innerHTML = MODES.map(m => `<button class="mode" data-mode="${m.id}" aria-pressed="false" title="${m.d}">
@@ -74,16 +77,20 @@ modesEl.querySelectorAll(".mode").forEach(b => b.onclick = async () => {
 });
 let modeErr = "";
 function updateModes(s) {
-  const r = s.remote || {}, lp = loopState(s);
+  const r = s.remote || {}, who = r.client || "Client";
   modesEl.querySelectorAll(".mode").forEach(b => {
     const on = b.dataset.mode === s.mode;
     b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on));
     b.querySelector(".state").textContent = !on ? "" : b.dataset.mode === "local" ? "Active"
-      : !r.active ? "No client" : r.closed_loop ? "Closed loop" : "Client connected";
+      : !r.active ? "No client" : r.closed_loop ? `${who}, controller on` : `${who} connected`;
   });
-  const where = r.endpoint ? ` OPC UA server: ${r.endpoint}${r.secure ? " (encrypted, login required)" : ""}` : " The OPC UA server is off.";
+  const ep = document.getElementById("opc-ep");
+  ep.textContent = r.endpoint ? r.endpoint + (r.secure ? " · encrypted, login" : "") : "Server off";
+  ep.title = r.endpoint ? `OPC UA server endpoint${r.secure ? ": signed and encrypted, username and password required" : ": no security"}` : "";
   modeNote.className = "note" + (modeErr ? " err" : r.note && s.mode === "local" ? " warn" : "");
-  modeNote.textContent = modeErr || (s.mode === "local" && r.note ? r.note : lp.detail) + where;
+  modeNote.textContent = modeErr || (s.mode === "local" && r.note) || (s.mode === "local"
+    ? (r.client && r.active ? `${who} is connected and reading.` : "")
+    : r.active ? "" : "Waiting for a client. The setpoints stay where they are until one writes them.");
 }
 
 // ---- scenarios --------------------------------------------------------
@@ -97,32 +104,28 @@ function updateSim(s) {
   document.getElementById("scn-cancel").disabled = !s.events_pending;
 }
 
-// ---- CQAs -------------------------------------------------------------
+// ---- analyser readings ------------------------------------------------
 const cqaEl = document.getElementById("cqas");
-const STATUS = { ok: "✓ In spec", near: "! Near limit", out: "✕ Out of spec" };
-const limText = c => [c.lo !== null ? `min ${c.lo}` : "", c.hi !== null ? `max ${c.hi}` : ""].filter(Boolean).join(", ");
 let cqaBuilt = false;
-function updateCQAs(s) {
+function updateAnalyser(s) {
   if (!cqaBuilt) {
-    cqaEl.innerHTML = s.cqas.map(c => `<div class="cqa" data-k="${c.key}">
+    cqaEl.innerHTML = s.analyser.map(c => `<div class="cqa" data-k="${c.key}">
       <div class="info"><div class="nm">${c.name}<span class="tg">${c.tag}</span></div>
-        <div><span class="val num"></span><span class="chip"></span><span class="lim">${limText(c)}</span></div></div>
+        <div><span class="val num"></span></div></div>
       <canvas aria-label="${c.name}, last 30 minutes"></canvas></div>`).join("");
     cqaBuilt = true;
   }
-  for (const c of s.cqas) {
+  for (const c of s.analyser) {
     const el = cqaEl.querySelector(`[data-k="${c.key}"]`);
-    el.className = "cqa " + c.status;
     el.querySelector(".val").innerHTML = `${fmt(c.value, 3)}<small>${c.unit}</small>`;
-    const chip = el.querySelector(".chip"); chip.className = "chip " + c.status; chip.textContent = STATUS[c.status];
-    sparkline(el.querySelector("canvas"), c.spark, { lo: c.lo, hi: c.hi, target: c.target, status: c.status });
+    sparkline(el.querySelector("canvas"), c.spark);
   }
 }
 
 document.addEventListener("plant-reset", () => fp.reset());
 connect(s => {
   fp.update(s); if (!focusBound) bindFocus();
-  updateProcess(s); updateModes(s); updateSim(s); updateCQAs(s);
+  updateProcess(s); updateModes(s); updateSim(s); updateAnalyser(s);
 });
 </script>
 </body>

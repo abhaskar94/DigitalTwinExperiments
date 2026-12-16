@@ -8,8 +8,15 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from dcs.system import CQAS          # noqa: E402
 from sim.plant import Plant          # noqa: E402
+
+# The quality limits this study checks against: one way to pose the control problem, not part of the simulation
+SPECS = [
+    {"key": "B", "name": "Product B", "lo": 1.38, "hi": None},
+    {"key": "A", "name": "Residual A", "lo": None, "hi": 1.60},
+    {"key": "C", "name": "Impurity C", "lo": None, "hi": 1.40},
+    {"key": "D", "name": "Impurity D", "lo": None, "hi": 0.60},
+]
 
 PUMP, BATH = 53.5, 130.0
 H = 3600.0
@@ -61,7 +68,7 @@ def run(fn, hours, seed=1, every=30):
 
 def out_of_spec(rec):
     res = {}
-    for c in CQAS:
+    for c in SPECS:
         ys = rec[c["key"] + "_true"]
         bad = [(c["lo"] is not None and y < c["lo"]) or (c["hi"] is not None and y > c["hi"]) for y in ys]
         first = next((rec["t"][i] for i, b in enumerate(bad) if b), None)
@@ -70,7 +77,7 @@ def out_of_spec(rec):
 
 
 if __name__ == "__main__":
-    out = {"cqas": CQAS, "pump_sp": PUMP, "bath_sp": BATH, "scenarios": []}
+    out = {"specs": SPECS, "pump_sp": PUMP, "bath_sp": BATH, "scenarios": []}
     for key, title, fn, hours in SCENARIOS:
         rec = run(fn, hours)
         oos = out_of_spec(rec)
