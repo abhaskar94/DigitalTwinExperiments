@@ -1,0 +1,21 @@
+# systemd user service that runs one digital twin, started at boot and restarted if it stops.
+# Installed by deploy/install.sh, which fills in @REPO@. The instance name is the twin's folder:
+#   systemctl --user start digitaltwin@FlowReactorControl
+# Change the start options in ~/.config/digitaltwins/<folder>.env, for example:
+#   TWIN_ARGS=--host 0.0.0.0 --secure --port 8810 --opcua-port 4840
+[Unit]
+Description=Digital twin simulation %i (process screens and OPC UA server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=@REPO@/%i
+Environment=TWIN_ARGS=--host 0.0.0.0 --secure
+EnvironmentFile=-%h/.config/digitaltwins/%i.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=@REPO@/%i/.venv/bin/python run_hmi.py $TWIN_ARGS
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

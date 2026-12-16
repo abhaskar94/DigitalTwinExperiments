@@ -15,7 +15,9 @@ Address space, namespace "urn:digitaltwin:flowreactor":
 A client that holds the plant in Remote writes ClientHeartbeat (any changing number) at least every
 few seconds; if it stops for 15 s the plant goes back to Local. Source timestamps are plant time.
 
-No security yet (SecurityPolicy None, anonymous): bind it to localhost unless the network is trusted.
+Security: off by default (SecurityPolicy None, anonymous), which is fine on localhost. With secure=True
+(run_hmi.py --secure) the endpoints are signed and encrypted and every client logs in with a username and
+password; see dcs/opcua_security.py.
 """
 import asyncio
 import datetime as dt
@@ -26,7 +28,10 @@ from asyncua import Server, ua
 
 from sim import plant as plant_mod
 
+from . import opcua_security
+
 NS_URI = "urn:digitaltwin:flowreactor"
+APP_URI = "urn:digitaltwin:flowreactor:server"
 UTC = dt.timezone.utc
 D, S, B, U = ua.VariantType.Double, ua.VariantType.String, ua.VariantType.Boolean, ua.VariantType.UInt32
 
@@ -65,9 +70,11 @@ CLIENT_TAGS = [("ClientName", "Name of the client holding Remote (written by the
 
 
 class PlantOpcServer:
-    def __init__(self, system, host="127.0.0.1", port=4840):
+    def __init__(self, system, host="127.0.0.1", port=4840, secure=False,
+                 users=opcua_security.DEFAULT_USERS, pki=opcua_security.DEFAULT_PKI):
         self.system = system
-        self.endpoint = f"opc.tcp://{'localhost' if host == '127.0.0.1' else host}:{port}/flowreactor/"
+        self.host, self.secure, self.users, self.pki = host, secure, users, pki
+        self.endpoint = f"opc.tcp://{opcua_security.advertised_host(host)}:{port}/flowreactor/"
         self._bind = f"opc.tcp://{host}:{port}/flowreactor/"
         self.ready = threading.Event()
         self.error = None
@@ -79,6 +86,7 @@ class PlantOpcServer:
         if self.error:
             raise RuntimeError(self.error)
         self.system.opcua_endpoint = self.endpoint
+        self.system.opcua_secure = self.secure
         return self.endpoint
 
     def _thread(self):
@@ -90,11 +98,15 @@ class PlantOpcServer:
             self.ready.set()
 
     async def _main(self):
-        srv = Server()
+        srv = Server(user_manager=opcua_security.PasswordUserManager(self.users) if self.secure else None)
         await srv.init()
         srv.set_endpoint(self._bind)
         srv.set_server_name("R-101 flow reactor simulation")
-        srv.set_security_policy([ua.SecurityPolicyType.NoSecurity])
+        await srv.set_application_uri(APP_URI)
+        if self.secure:
+            await opcua_security.secure(srv, APP_URI, self.host, self.users, self.pki)
+        else:
+            srv.set_security_policy([ua.SecurityPolicyType.NoSecurity])
         idx = await srv.register_namespace(NS_URI)
         root = await srv.nodes.objects.add_object(idx, "R101")
         folders, self.nodes = {}, {}

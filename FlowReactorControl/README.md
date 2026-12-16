@@ -18,8 +18,11 @@ python tests/check_model.py  # model checks
 python studies/open_loop.py  # open-loop disturbance study, writes studies/out/
 ```
 
-`--host 0.0.0.0` makes the HMI and the OPC UA server reachable from other machines on the network; `--port`,
-`--opcua-port` (0 turns the server off) and `--seed` are also available.
+`--host 0.0.0.0` makes the HMI and the OPC UA server reachable from other machines on the network; add `--secure`
+whenever you do (see [Security](#security)). `--port`, `--opcua-port` (0 turns the server off) and `--seed` are also available.
+
+To keep it running on a small Linux computer (a Raspberry Pi works), starting at boot and restarting if it stops,
+see [Run it as a service](../README.md#run-a-twin-as-a-service).
 
 ## The screens
 
@@ -55,7 +58,35 @@ by browsing. Source timestamps are plant time.
 
 A client that holds the plant in Remote changes `ClientHeartbeat` at least every few seconds; if it stops for 15 s the plant
 goes back to Local and keeps its last setpoints. In Local, setpoint writes are refused with `BadUserAccessDenied`.
-There is no security yet (security policy None, anonymous access), so keep the server on localhost or a trusted network.
+
+### Security
+
+By default the server has no security (security policy None, anonymous access), so it works on a laptop with no setup.
+Keep it on localhost like that. Before the server is reachable from a network, start it with `--secure`:
+
+```
+python -m dcs.opcua_security add-user <name>      # once: asks for a password (at least 8 characters)
+python run_hmi.py --host 0.0.0.0 --secure
+```
+
+With `--secure` the server offers only signed and encrypted endpoints (Basic256Sha256 and Aes256Sha256RsaPss, both
+SignAndEncrypt), refuses anonymous clients and lets a client in only with a username and password from the users file.
+It makes its own self-signed certificate on first start. The users file keeps a salted hash of each password, never the
+password. Both live in `~/.config/digitaltwins/` (shared by every twin on the machine; `--users` and `--pki` change that).
+`remove-user` and `list-users` manage the file; changes apply to the next login without a restart. Client certificates
+are not checked against a trust list, so the password is what keeps others out.
+
+A client connects with the same security policy and its own certificate, for example with asyncua:
+
+```python
+client = Client("opc.tcp://<host>:4840/flowreactor/")
+client.application_uri = "urn:example:client"          # must match the URI in the client certificate
+await client.set_security_string("Basic256Sha256,SignAndEncrypt,client_cert.der,client_key.pem")
+client.set_user("<name>")
+client.set_password("<password>")
+```
+
+The operator screens (HMI) have no login. On a network, anyone who can open the page can change the operator inputs.
 
 ## The model
 
@@ -89,12 +120,27 @@ Equipment and instruments:
 
 All noise comes from a seeded generator, so runs repeat exactly. Integration is fourth-order Runge–Kutta (RK4) with automatic substeps.
 
+## References
+
+The reaction scheme and the kinetic and thermal parameters come from the literature. The reactor as a coil of 10 cells
+in a bath, the wall heat transfer, the pump, bath, instruments, noise and disturbances are this simulation's own design.
+
+1. Reaction scheme A → B → C, 2A → D: Van de Vusse, J. G. (1964). Plug-flow type reactor versus tank reactor.
+   *Chemical Engineering Science*, 19(12), 994–997. [doi:10.1016/0009-2509(64)85109-5](https://doi.org/10.1016/0009-2509(64)85109-5)
+2. Rate constants, activation energies, reaction enthalpies, density and heat capacity: Klatt, K.-U., & Engell, S. (1998).
+   Gain-scheduling trajectory control of a continuous stirred tank reactor. *Computers & Chemical Engineering*, 22(4–5), 491–502.
+3. The parameter values as used in the do-mpc CSTR example: Fiedler, F., Karg, B., Lüken, L., Brandner, D., Heinlein, M.,
+   Brabender, F., & Lucia, S. (2023). do-mpc: Towards FAIR nonlinear and robust model predictive control.
+   *Control Engineering Practice*, 140, 105676. [doi:10.1016/j.conengprac.2023.105676](https://doi.org/10.1016/j.conengprac.2023.105676)
+
+The same list is in the HMI's Model panel (`sim/describe.py`).
+
 ## Layout
 
 | Folder | Contents |
 |---|---|
 | `sim/` | `model.py` (kinetics, balances, steady state), `plant.py` (equipment, instruments, disturbances) |
-| `dcs/` | `system.py` (plant clock, setpoints, Local/Remote, scenarios, alarms, historian), `server.py` (web server and JSON API), `opcua_server.py` (OPC UA server) |
+| `dcs/` | `system.py` (plant clock, setpoints, Local/Remote, scenarios, alarms, historian), `server.py` (web server and JSON API), `opcua_server.py` (OPC UA server), `opcua_security.py` (optional encryption and user login) |
 | `hmi/` | the screens (plain HTML, CSS and JavaScript, no build step) |
 | `tests/` | model checks |
 | `studies/` | offline studies |

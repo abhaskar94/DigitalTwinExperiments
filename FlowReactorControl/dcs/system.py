@@ -2,6 +2,7 @@
 import math
 import threading
 import time
+import traceback
 from collections import deque
 
 from sim import plant as plant_mod
@@ -11,6 +12,7 @@ DEFAULTS = {"pump_sp": 53.5, "bath_sp": 130.0, "CA0": 5.1, "Tin": 25.0, "act": 1
 SPEEDS = (1, 10, 60, 300)
 HIST_EVERY_S = 2.0
 HIST_ROWS = 60000                    # about 33 h of plant time at 2 s
+LOG_ROWS = 20000                     # setpoint changes and notes kept for the trends (oldest dropped)
 SHORT = {"pump_sp": "Flow SP", "bath_sp": "Bath SP", "CA0": "Feed A", "Tin": "Feed T", "act": "Activity"}
 
 # Operator-writable values: (label, unit, low, high)
@@ -51,6 +53,7 @@ class System:
         self.mode_note = ""
         self.client = {"name": "", "hb": None, "closed_loop": False}
         self.opcua_endpoint = None
+        self.opcua_secure = False
         self._reset_plant()
         self._stop = False
         self._wall_rate = 0.0
@@ -63,7 +66,7 @@ class System:
         self.hist = deque(maxlen=HIST_ROWS)
         self.alarms = {}             # id -> {id, text, severity, since, acked}
         self.events = []
-        self.log = []                # (t, text): operator writes and scenario steps, drawn on the trends
+        self.log = deque(maxlen=LOG_ROWS)   # (t, text): operator writes and scenario steps, drawn on the trends
         self._next_hist = 0.0
         self._meas = self.plant.measurements()
         self._record()
@@ -87,15 +90,23 @@ class System:
                 owed = min(owed + wall * self.speed, 600.0)
                 steps = int(owed)
                 owed -= steps
-                for _ in range(steps):
-                    self._apply_events()
-                    self.plant.step(1.0)
-                    if self.plant.t >= self._next_hist:
+                try:
+                    for _ in range(steps):
+                        self._apply_events()
+                        self.plant.step(1.0)
+                        if self.plant.t >= self._next_hist:
+                            self._meas = self.plant.measurements()
+                            self._record()
+                            self._update_alarms()
+                    if steps:
                         self._meas = self.plant.measurements()
-                        self._record()
-                        self._update_alarms()
-                if steps:
-                    self._meas = self.plant.measurements()
+                except Exception as e:
+                    # the plant must keep running unattended: restart it from the starting steady state
+                    traceback.print_exc()
+                    self._reset_plant()
+                    self.message = f"The simulation failed ({e}) and restarted from the starting steady state."
+                    self.log.append((self.plant.t, "Simulation restarted after an error"))
+                    owed = 0.0
 
     # ---- operator actions ---------------------------------------------
     def write(self, field, value, source="hmi"):
@@ -164,7 +175,7 @@ class System:
         active = self.client_active()
         return {"client": self.client["name"], "active": active,
                 "closed_loop": bool(self.mode == "remote" and active and self.client["closed_loop"]),
-                "note": self.mode_note, "endpoint": self.opcua_endpoint}
+                "note": self.mode_note, "endpoint": self.opcua_endpoint, "secure": self.opcua_secure}
 
     def opc_values(self):
         """Everything the OPC UA server publishes, read under the lock in one go."""
@@ -267,7 +278,12 @@ class System:
     def snapshot(self, spark_window=1800, spark_points=120):
         with self.lock:
             p, m, tr = self.plant, self._meas, self.plant.truth()
-            rows = [r for r in self.hist if r[0] >= p.t - spark_window]
+            rows = []
+            for r in reversed(self.hist):          # newest first, stop at the window's start
+                if r[0] < p.t - spark_window:
+                    break
+                rows.append(r)
+            rows.reverse()
             step = max(1, math.ceil(len(rows) / spark_points))
             rows = rows[::step]
             idx = {c: i for i, c in enumerate(HIST_COLS)}

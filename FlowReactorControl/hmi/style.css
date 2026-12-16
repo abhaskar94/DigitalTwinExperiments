@@ -250,6 +250,9 @@ dialog.model > header { display: flex; align-items: center; gap: 8px; padding: 1
 dialog.model .mv-body { overflow: auto; padding: 4px 20px 16px; line-height: 1.5; font-size: 14px; }
 dialog.model h3 { font-size: 14.5px; color: var(--accent-text); margin: 18px 0 6px; }
 dialog.model p { margin: 6px 0; max-width: 90ch; }
+dialog.model .refs { margin: 6px 0; padding-left: 22px; max-width: 95ch; }
+dialog.model .refs li { margin: 4px 0; }
+dialog.model .refs a { color: var(--accent-text); }
 dialog.model .muted { color: var(--muted); font-size: 13px; }
 dialog.model .eq { font-family: "Cambria Math", "Times New Roman", serif; font-size: 17px; margin: 10px 0 10px 12px; line-height: 2.4; }
 dialog.model .frac { display: inline-flex; flex-direction: column; text-align: center; vertical-align: middle; margin: 0 2px; }

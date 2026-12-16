@@ -3,6 +3,7 @@ const v = (s, sub) => `<i>${s}</i>${sub ? `<sub>${sub}</sub>` : ""}`;
 const fr = (a, b) => `<span class="frac"><span>${a}</span><span>${b}</span></span>`;
 const d = (x, sub) => fr(`d${v(x, sub)}`, `d${v("t")}`);
 const e = n => { const [m, p] = Number(n).toExponential(3).split("e"); return `${m} × 10<sup>${+p}</sup>`; };
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const g = (n, p = 4) => { const t = Number(n).toPrecision(p); return t.includes(".") && !t.includes("e") ? t.replace(/0+$/, "").replace(/\.$/, "") : t; };
 
 let dlg, info;
@@ -111,6 +112,12 @@ function body() {
       </tbody>
     </table>
     <p class="muted">Kinetics: the Van de Vusse reaction scheme with the Klatt and Engell parameter set, a standard benchmark for nonlinear reactor control.</p>
+  </section>
+  <section>
+    <h3>8. Sources</h3>
+    <ol class="refs">${(m.references || []).map(r => `<li><b>${esc(r.use)}.</b> ${esc(r.cite)}${r.doi
+      ? ` <a href="https://doi.org/${encodeURI(r.doi)}" target="_blank" rel="noopener">doi:${esc(r.doi)}</a>` : ""}</li>`).join("")}</ol>
+    <p class="muted">The coil as ${m.N} cells in a bath, the wall heat transfer, the pump, bath, instruments, noise and disturbances are this simulation's own design.</p>
   </section>`;
 }
 

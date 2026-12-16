@@ -81,7 +81,7 @@ function updateModes(s) {
     b.querySelector(".state").textContent = !on ? "" : b.dataset.mode === "local" ? "Active"
       : !r.active ? "No client" : r.closed_loop ? "Closed loop" : "Client connected";
   });
-  const where = r.endpoint ? ` OPC UA server: ${r.endpoint}` : " The OPC UA server is off.";
+  const where = r.endpoint ? ` OPC UA server: ${r.endpoint}${r.secure ? " (encrypted, login required)" : ""}` : " The OPC UA server is off.";
   modeNote.className = "note" + (modeErr ? " err" : r.note && s.mode === "local" ? " warn" : "");
   modeNote.textContent = modeErr || (s.mode === "local" && r.note ? r.note : lp.detail) + where;
 }
