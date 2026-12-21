@@ -9,6 +9,7 @@ language, can read the twin and write its setpoints over that server, the same w
 |---|---|---|---|
 | [FlowReactorControl](FlowReactorControl/) | Coil flow reactor in a heated bath, with feed pump, bath and inline FTIR (Fourier-transform infrared) analyser | Van de Vusse (1964) reaction scheme, Klatt & Engell (1998) parameters | 8810 / 4840 |
 | [SolventEvaporator](SolventEvaporator/) | Forced-circulation evaporator under vacuum concentrating an API (active pharmaceutical ingredient) solution: steam-heated exchanger, separator, condenser. A near-linear 3 × 3 baseline for linear MPC (model predictive control) | Newell & Lee (1989) | 8830 / 4850 |
+| [InvertedPendulum](InvertedPendulum/) | (Not like the others: the others are chemical processes, and this is not a process but an inverted pendulum, a mechanical system that moves in fractions of a second.) A pendulum on a torque motor, with encoder, to swing up and balance; for fast control and for testing OPC UA timing. Arrow keys drive and push it by hand | [rl-control](https://github.com/abhaskar94/rl-control)'s inverted pendulum; Åström & Furuta (2000) | 8840 / 4860 |
 
 ## What every twin has
 
@@ -25,7 +26,7 @@ language, can read the twin and write its setpoints over that server, the same w
   - a client heartbeat (`ClientHeartbeat`): if a client in Remote stops for 15 s, the twin goes back to Local and keeps its setpoints;
   - optional encryption with a username and password (`--secure`).
 - **Simple process screens**: the equipment with its live values, and trends with CSV download. The plant has a clock and
-  runs at 1×, 10×, 60× or 300× real time.
+  runs at 1×, 10×, 60× or 300× real time (the pendulum: real time or slow motion, down to 0.1×).
 - **No control code.** Controllers run as separate programs and connect as OPC UA clients, for example
   [AdvancedProcessControl](https://github.com/abhaskar94/AdvancedProcessControl).
 - **Model checks** in each twin's `tests/` folder.

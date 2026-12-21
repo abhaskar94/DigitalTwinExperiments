@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from sim.describe import model_info
-from dcs.system import public_spec
+from dcs.system import STREAM_S, public_spec
 
 HMI_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hmi")
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -78,7 +78,7 @@ def make_handler(system):
                     data = json.dumps(system.snapshot(), default=float)
                     self.wfile.write(f"data: {data}\n\n".encode())
                     self.wfile.flush()
-                    time.sleep(0.5)
+                    time.sleep(STREAM_S)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 return
 
@@ -132,7 +132,8 @@ class QuietServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
-def serve(system, host="127.0.0.1", port=8830):
-    httpd = QuietServer((host, port), make_handler(system))
+def serve(system, host="127.0.0.1", port=None):
+    from sim.spec import TWIN
+    httpd = QuietServer((host, port or TWIN["http_port"]), make_handler(system))
     httpd.daemon_threads = True
     return httpd

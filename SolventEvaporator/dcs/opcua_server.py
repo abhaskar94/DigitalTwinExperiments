@@ -27,6 +27,8 @@ from asyncua import Server, ua
 
 from sim import spec as S
 
+from .system import OPCUA_PUBLISH_S
+
 from . import opcua_security
 
 KEY, UNIT = S.TWIN["key"], S.TWIN["unit"]
@@ -78,7 +80,7 @@ SETPOINTS = {m["opc"]: m["field"] for m in S.MVS}
 FOLDER_DESC = {
     "Setpoints": f"The setpoints a controller writes: {SP_NAMES}. Accepted while Control/SetpointWritesAccepted is True.",
     "Measurements": "Instrument readings, with their lags, delays and noise. Read only.",
-    "Disturbances": "Feed and utility conditions, set on the simulation's screen. Read only.",
+    "Disturbances": S.TWIN.get("dist_folder_desc", "Feed and utility conditions, set on the simulation's screen. Read only."),
     "Simulation": "Plant time, speed and the true values without instrument lag, delay or noise. Read only.",
     "Control": "Who sets the setpoints, and the tags a client writes to hold them (ClientName, ClientHeartbeat, ClientClosedLoop).",
 }
@@ -161,7 +163,7 @@ class PlantOpcServer:
             self.ready.set()
             while True:
                 await self._publish(srv)
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(OPCUA_PUBLISH_S)
 
     def _guard_writes(self, srv):
         """Setpoint writes go through the plant's own checks (Remote only, in range); client tags update the watchdog."""

@@ -13,7 +13,7 @@ import sys
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, PROJECT_DIR)
 from dcs.server import serve      # noqa: E402
-from dcs.system import System     # noqa: E402
+from dcs.system import System, fine_timer     # noqa: E402
 from sim.spec import TWIN          # noqa: E402
 
 ap = argparse.ArgumentParser()
@@ -27,6 +27,7 @@ ap.add_argument("--users", default=None, help="OPC UA users file (default ~/.con
 ap.add_argument("--pki", default=None, help="folder for the server certificate (default ~/.config/digitaltwins/pki)")
 args = ap.parse_args()
 
+fine_timer()
 system = System(seed=args.seed)
 system.start()
 if args.opcua_port:

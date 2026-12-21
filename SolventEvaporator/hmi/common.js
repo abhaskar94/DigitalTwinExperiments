@@ -23,7 +23,11 @@ export const LOGO = `
   <circle cx="35.4" cy="23.1" r="1" fill="#101a2c"/>
 </svg>`;
 
-export const fmt = (v, d = 2) => (v === null || v === undefined || !isFinite(v)) ? "—" : Number(v).toFixed(d);
+/** "30 s", "10 min", "4 h": a span of plant time */
+export const spanText = s => s < 60 ? `${+s.toFixed(s < 10 ? 1 : 0)} s` : s < 3600 ? `${+(s / 60).toFixed(s < 600 ? 1 : 0)} min`
+  : `${+(s / 3600).toFixed(s < 36000 ? 1 : 0)} h`;
+export const fmt = (v, d = 2) => (v === null || v === undefined || !isFinite(v)) ? "—"
+  : Number(v).toFixed(d).replace(/^-(0\.?0*)$/, "$1");          // no "-0.00" from a value that rounds to zero
 export function clock(t) {
   t = Math.max(0, Math.floor(t));
   const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60;
@@ -73,7 +77,7 @@ export function buildHeader(page, spec) {
     <a class="brand" href="/" title="Overview">${LOGO}<div><div class="name">${spec.twin.title}</div></div></a>
     <span class="pill" title="Plant date and time"><span class="dot" id="h-live"></span><span class="k">Plant time</span><b class="num" id="h-clock">—</b></span>
     <div class="seg" role="group" aria-label="Simulation speed" id="h-speed"></div>
-    <button class="btn small" id="h-reset" title="Back to the starting steady state; the trend history is cleared">Reset plant</button>
+    <button class="btn small" id="h-reset" title="Back to the starting state; the trend history is cleared">Reset plant</button>
     <button class="btn small" id="h-model" title="The equations and parameters the simulation solves">Model</button>
     <span class="spacer"></span>
     ${siteNav(page)}
@@ -82,7 +86,7 @@ export function buildHeader(page, spec) {
   wireTheme();
   document.getElementById("h-model").onclick = openModel;
   document.getElementById("h-reset").onclick = async () => {
-    if (!confirm("Reset the plant to its starting steady state? The trend history is cleared.")) return;
+    if (!confirm("Reset the plant to its starting state? The trend history is cleared.")) return;
     await post("/api/reset", {});
     document.dispatchEvent(new Event("plant-reset"));
   };
@@ -101,7 +105,7 @@ function renderHeader(s) {
     speedKey = key;
     const seg = document.getElementById("h-speed");
     seg.innerHTML = `<button data-p="1" class="${s.paused ? "on" : ""}" title="Pause the simulation">Pause</button>` +
-      s.speeds.map(v => `<button data-v="${v}" class="${!s.paused && v === s.speed ? "on" : ""}" title="Run ${v}× faster than real time">${v}×</button>`).join("");
+      s.speeds.map(v => `<button data-v="${v}" class="${!s.paused && v === s.speed ? "on" : ""}" title="${v < 1 ? `Run at ${v}× real time (slow motion)` : (v === 1 ? "Run at real time" : `Run ${v}× faster than real time`)}">${v}×</button>`).join("");
     seg.querySelectorAll("button").forEach(b => b.onclick = async () => {
       if (b.dataset.p) await post("/api/pause", { paused: true });
       else { await post("/api/speed", { speed: +b.dataset.v }); await post("/api/pause", { paused: false }); }

@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulation · Trends</title>
+<script>document.documentElement.dataset.theme=(()=>{try{return localStorage.getItem("hmi-theme")||"dark"}catch(e){return "dark"}})()</script>
+<link rel="stylesheet" href="/hmi/style.css">
+</head>
+<body class="fit">
+<header class="top" id="top"></header>
+<main class="fit">
+  <div class="card" style="padding:8px 16px">
+    <div class="toolbar">
+      <span style="color:var(--muted)">Window</span>
+      <div class="seg" role="group" aria-label="Time window" id="win"></div>
+      <div class="seg" role="group" aria-label="Move through time" id="nav">
+        <button id="nav-back" title="Show earlier data (or drag a chart to the right)">◀ Earlier</button>
+        <button id="nav-fwd" title="Show later data">Later ▶</button>
+        <button id="nav-live" title="Follow the newest data">Live</button>
+      </div>
+      <div class="seg" role="group" aria-label="Zoom the time axis" id="zoom">
+        <button id="zoom-out" title="Zoom out: show more time (or scroll the mouse wheel down over a chart)" aria-label="Zoom out">−</button>
+        <span id="zoom-span" aria-live="polite" title="Time shown across the charts"></span>
+        <button id="zoom-in" title="Zoom in: show less time (or scroll the mouse wheel up over a chart)" aria-label="Zoom in">+</button>
+      </div>
+      <label class="check" title="Dashed lines: the real process values, without the instruments' lags, delays or noise"><input type="checkbox" id="truth"> Show true values</label>
+      <span class="spacer"></span>
+      <span class="note trends-hint" id="range" style="margin:0"></span>
+      <button class="btn" id="csv" title="Download every 2 s sample in the period shown, with date and time, as a CSV file">Download CSV</button>
+    </div>
+  </div>
+  <div class="split three">
+    <aside class="card side" aria-labelledby="sp-h">
+      <header><h2 id="sp-h">Step changes</h2><span class="hint">Type and Enter, or click a step</span></header>
+      <div class="body" id="fp"></div>
+    </aside>
+    <section class="tcol" id="col-in" aria-labelledby="in-h"></section>
+    <section class="tcol" id="col-out" aria-labelledby="out-h"></section>
+  </div>
+</main>
+
+<script type="module">
+import { buildHeader, connect, fmt, setEpoch, dayTime, tod, isoStamp, loadSpec, spanText } from "/hmi/common.js";
+import { lineChart, SERIES } from "/hmi/chart.js";
+import { faceplates } from "/hmi/faceplates.js";
+
+const spec = await loadSpec();
+document.title = `${spec.twin.title} · Trends`;
+buildHeader("trends", spec);
+const PFX = spec.twin.hist_prefix;
+const MAX = 5;
+const TM = spec.timing || {};
+const WINDOWS = TM.trend_windows || [[600, "10 min"], [1800, "30 min"], [3600, "1 h"], [4 * 3600, "4 h"], [12 * 3600, "12 h"], [0, "All"]];
+let windowS = +(localStorage.getItem(PFX + "-window") ?? (TM.trend_default_s || 600)), data = null, hoverT = null;
+let viewEnd = null;            // null = live (follow the newest data); otherwise the plant time at the right edge
+const showTruth = document.getElementById("truth");
+
+// Every trend that can be shown, from the spec. Inputs: equipment setpoints (with the reading that follows each)
+// and disturbances. Outputs: what the instruments read, with the true value as a dashed overlay.
+const span = (lo, hi) => Math.max((hi - lo) * 0.01, 1e-3);
+const TRENDS = {};
+for (const m of spec.mvs) TRENDS[m.field] = { col: "in", title: m.title, tag: m.tag, unit: m.unit, d: m.d, minSpan: span(m.lo, m.hi),
+  series: [{ k: m.field, label: "SP", c: 3, dash: [6, 4] }, { k: m.pv, label: m.pvlab, c: 0 }] };
+for (const x of spec.dvs) TRENDS[x.field] = { col: "in", title: x.title, tag: "disturbance", unit: x.unit, d: x.d, minSpan: span(x.lo, x.hi),
+  series: [{ k: x.field, label: x.short, c: 1 }] };
+for (const m of spec.meas.filter(m => !m.mv)) TRENDS[m.key] = { col: "out", title: m.title, tag: m.tag, unit: m.unit, d: m.d, minSpan: span(m.lo, m.hi),
+  wrap: m.wrap, series: [{ k: m.key, label: "Measured", c: 0 }, { k: "true_" + m.truth, label: "True", c: 0, truth: true }] };
+for (const x of spec.truth_extra) TRENDS["true_" + x.key] = { col: "out", title: x.title, tag: "model", unit: x.unit, d: x.d, minSpan: span(x.lo, x.hi),
+  series: [{ k: "true_" + x.key, label: "True", c: 2 }] };
+const COLS = {
+  in: { title: "Inputs", sub: "setpoints and disturbances", key: PFX + "-in", def: spec.trend_defaults.in },
+  out: { title: "Outputs", sub: "what the instruments read", key: PFX + "-out", def: spec.trend_defaults.out },
+};
+for (const [id, c] of Object.entries(COLS)) {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(c.key)); } catch (e) { /* ignore */ }
+  c.sel = Array.isArray(saved) ? saved.filter(k => TRENDS[k] && TRENDS[k].col === id).slice(0, MAX) : c.def.slice();
+  c.el = document.getElementById("col-" + id);
+}
+
+function buildCol(id) {
+  const c = COLS[id], all = Object.keys(TRENDS).filter(k => TRENDS[k].col === id), cap = Math.min(MAX, all.length);
+  c.el.innerHTML = `
+    <div class="tcol-head">
+      <h2 id="${id}-h">${c.title}</h2><span class="hint">${c.sub}</span><span class="spacer"></span><span class="at">values now</span>
+      <div class="pick">
+        <button class="btn small" aria-haspopup="true" aria-expanded="false" aria-controls="${id}-menu">Choose trends <b class="num">${c.sel.length}/${cap}</b></button>
+        <div class="pick-menu" id="${id}-menu" hidden role="group" aria-label="${c.title} trends to show">
+          ${all.map(k => `<label class="check"><input type="checkbox" value="${k}" ${c.sel.includes(k) ? "checked" : ""}>
+            ${TRENDS[k].title} <span class="tagx">${TRENDS[k].tag}</span></label>`).join("")}
+          <div class="pick-note">${all.length > MAX ? `Up to ${MAX} at a time. Untick one to add another.` : "Tick the trends to show."}</div>
+        </div>
+      </div>
+    </div>
+    <div class="tcol-body"></div>`;
+  const btn = c.el.querySelector(".pick > .btn"), menu = c.el.querySelector(".pick-menu");
+  const boxes = [...menu.querySelectorAll("input")];
+  const limit = () => boxes.forEach(b => {
+    b.disabled = !b.checked && c.sel.length >= MAX;
+    b.parentElement.title = b.disabled ? `Up to ${MAX} trends. Untick one to add this.` : "";
+  });
+  limit();
+  btn.onclick = ev => { ev.stopPropagation(); closeMenus(menu); menu.hidden = !menu.hidden; btn.setAttribute("aria-expanded", String(!menu.hidden)); };
+  boxes.forEach(b => b.onchange = () => {
+    c.sel = all.filter(k => boxes.find(x => x.value === k).checked);     // keep the list order
+    localStorage.setItem(c.key, JSON.stringify(c.sel));
+    limit();
+    btn.querySelector("b").textContent = `${c.sel.length}/${cap}`;
+    buildCharts(id); draw();
+  });
+  buildCharts(id);
+}
+
+function buildCharts(id) {
+  const c = COLS[id], body = c.el.querySelector(".tcol-body");
+  body.innerHTML = c.sel.length ? "" : `<div class="empty">No trends chosen. Use “Choose trends”.</div>`;
+  c.charts = c.sel.map((k, i) => {
+    const ch = { ...TRENDS[k], key: k, last: i === c.sel.length - 1, first: i === 0 };
+    const el = document.createElement("section");
+    el.className = "card trend sm";
+    el.innerHTML = `<header><h3>${ch.title}</h3><span class="hint">${ch.unit}</span><span class="tagx">${ch.tag}</span>
+      <div class="legend" aria-live="off"></div></header><div class="cw"><canvas aria-label="${ch.title} trend"></canvas></div>`;
+    body.appendChild(el);
+    ch.canvas = el.querySelector("canvas"); ch.legend = el.querySelector(".legend");
+    ch.canvas.addEventListener("mousemove", e => {
+      if (!ch.geo) return;
+      const x = e.clientX - ch.canvas.getBoundingClientRect().left;
+      hoverT = ch.geo.inPlot(x) ? ch.geo.toT(x) : null; draw();
+    });
+    ch.canvas.addEventListener("mouseleave", () => { hoverT = null; draw(); });
+    ch.canvas.addEventListener("mousedown", e => {
+      if (!windowS || !ch.geo || e.button !== 0) return;
+      e.preventDefault();
+      const w = ch.canvas.getBoundingClientRect().width - 64;          // plot width (axis margins 52 + 12)
+      drag = { x: e.clientX, end: viewEnd ?? data.t_end, perPx: windowS / Math.max(50, w) };
+      document.body.classList.add("panning");
+    });
+    ch.canvas.addEventListener("wheel", e => {
+      if (!data || !ch.geo) return;
+      e.preventDefault();
+      const horiz = Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey;
+      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (horiz) { if (windowS) pan(Math.sign(d) * windowS * 0.1); return; }   // sideways = move through time
+      const x = e.clientX - ch.canvas.getBoundingClientRect().left;
+      zoom(d > 0 ? 1.25 : 0.8, ch.geo.inPlot(x) ? ch.geo.toT(x) : null);      // wheel down = more time, up = less
+    }, { passive: false });
+    return ch;
+  });
+}
+
+function closeMenus(except) {
+  document.querySelectorAll(".pick-menu").forEach(m => {
+    if (m === except) return;
+    m.hidden = true; m.parentElement.querySelector(".btn").setAttribute("aria-expanded", "false");
+  });
+}
+document.addEventListener("click", e => { if (!e.target.closest(".pick")) closeMenus(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeMenus(); });
+
+function draw() {
+  if (!data) return;
+  const D = data.data, t = D.t;
+  const xEnd = data.view_end ?? data.t_end, x0 = windowS ? xEnd - windowS : null;
+  for (const c of Object.values(COLS)) for (const ch of c.charts || []) {
+    const ss = ch.series.filter(s => !s.truth || showTruth.checked);
+    ch.geo = lineChart(ch.canvas, {
+      t, hoverT, limits: ch.limits, minSpan: ch.minSpan, events: data.events, eventLabels: ch.first,
+      xLabels: ch.last, x0, x1: xEnd,
+      series: ss.map(s => ({ label: s.label, y: D[s.k], color: SERIES[s.c], dash: s.truth ? [2, 3] : s.dash, width: s.truth ? 1.5 : 2,
+        wrap: ch.wrap })),
+    });
+    const hov = ch.geo && ch.geo.idx !== null, i = hov ? ch.geo.idx : t.length - 1;
+    ch.legend.innerHTML = ss.map(s => `<span><span class="sw" style="background:${SERIES[s.c]};${s.truth || s.dash ? "height:0;border-top:2px dashed " + SERIES[s.c] + ";background:none" : ""}"></span>${s.label}<span class="lv">${i >= 0 ? fmt(D[s.k][i], ch.d) : "—"}</span></span>`).join("")
+;
+    ch.hovT = hov ? t[i] : null;
+  }
+  // one time readout per column: the values in every chart are at this moment
+  for (const c of Object.values(COLS)) {
+    const at = c.el.querySelector(".at"), ht = (c.charts || []).map(ch => ch.hovT).find(v => v !== null && v !== undefined);
+    at.textContent = ht !== undefined ? `values at ${tod(ht)}` : viewEnd === null ? "values now" : `values at ${tod(xEnd)}`;
+    at.classList.toggle("on", ht !== undefined);
+  }
+  const r = document.getElementById("range");
+  const live = viewEnd === null;
+  r.textContent = `${live ? "Live" : "Past"}: ${dayTime(windowS ? xEnd - windowS : (t[0] ?? 0), false)} – ${dayTime(xEnd, false)} · drag a chart to move, wheel to zoom`;
+  r.classList.toggle("past", !live);
+  document.getElementById("nav-live").classList.toggle("on", live);
+  document.getElementById("nav-live").textContent = live ? "Live" : "Back to live";
+  document.getElementById("nav-back").disabled = !windowS || xEnd - windowS <= data.t_first + 1;
+  document.getElementById("nav-fwd").disabled = !windowS || live;
+  document.getElementById("zoom-out").disabled = !windowS;                       // already showing everything
+  document.getElementById("zoom-in").disabled = !!windowS && windowS <= MIN_SPAN;
+}
+
+const win = document.getElementById("win");
+function renderWin() {
+  win.innerHTML = WINDOWS.map(([v, l]) => `<button data-v="${v}" class="${v === windowS ? "on" : ""}" aria-pressed="${v === windowS}">${l}</button>`).join("");
+  const span = windowS || (data ? data.t_end - data.t_first : 0);
+  document.getElementById("zoom-span").textContent = span ? spanText(span) : "—";
+  win.querySelectorAll("button").forEach(b => b.onclick = () => {
+    windowS = +b.dataset.v; localStorage.setItem(PFX + "-window", windowS);
+    if (!windowS) viewEnd = null;                                     // "All" shows everything
+    renderWin(); load();
+  });
+}
+renderWin();
+showTruth.onchange = draw;
+
+// moving through time: drag a chart, the mouse wheel over a chart, or the Earlier / Later / Live buttons
+let drag = null, pending = false;
+function setEnd(e) {
+  if (!data || !windowS) return;
+  e = Math.max(e, Math.min(data.t_first + windowS, data.t_end));     // stop when the oldest data reaches the left edge
+  viewEnd = e >= data.t_end - Math.min(0.5, spec.hist_every_s) ? null : e;   // reaching now returns to live
+  if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; load(); }); }
+}
+const pan = dt => setEnd((viewEnd ?? data.t_end) + dt);
+// zoom: change the time shown, keeping the moment under the mouse in place (the right edge when live)
+const MIN_SPAN = TM.trend_min_span_s || 60;
+function zoom(f, anchor) {
+  if (!data) return;
+  const total = Math.max(MIN_SPAN, data.t_end - data.t_first);
+  const span = windowS || total, end = viewEnd ?? data.t_end;
+  const next = Math.min(Math.max(span * f, MIN_SPAN), total);
+  if (next >= total && f > 1) { windowS = 0; viewEnd = null; }          // everything fits: same as "All"
+  else {
+    const a = viewEnd === null || anchor === null ? end : anchor;
+    windowS = next >= 10 ? Math.round(next) : +next.toFixed(1);
+    setEnd(a + (end - a) * (next / span));
+  }
+  localStorage.setItem(PFX + "-window", windowS);
+  renderWin(); load();
+}
+document.getElementById("zoom-in").onclick = () => zoom(0.5, null);
+document.getElementById("zoom-out").onclick = () => zoom(2, null);
+window.addEventListener("mousemove", e => { if (drag) setEnd(drag.end - (e.clientX - drag.x) * drag.perPx); });
+window.addEventListener("mouseup", () => { if (drag) { drag = null; document.body.classList.remove("panning"); } });
+document.getElementById("nav-back").onclick = () => pan(-windowS / 2);
+document.getElementById("nav-fwd").onclick = () => pan(windowS / 2);
+document.getElementById("nav-live").onclick = () => { viewEnd = null; load(); };
+
+async function load() {
+  const r = await fetch(`/api/history?window=${windowS}${viewEnd !== null && windowS ? `&end=${viewEnd}` : ""}`);
+  data = await r.json();
+  setEpoch(data.epoch0);
+  if (!windowS) document.getElementById("zoom-span").textContent = spanText(Math.max(1, data.t_end - data.t_first));
+  draw();
+}
+
+// CSV: every stored sample (spec.hist_every_s of plant time) in the chosen window. Date and time first; setpoint changes
+// and scenario steps in the last column, on the first sample at or after they happened.
+const safe = t => t.replace("°C", "C").replace("%", "pct").replace(/[^A-Za-z0-9]+/g, "_").replace(/_+$/, "");
+const CSV_COLS = [
+  ...spec.mvs.flatMap(m => {
+    const pv = spec.meas.find(x => x.key === m.pv);
+    return [[m.field, `${safe(m.tag)}_setpoint_${safe(m.unit)}`], [m.pv, `${safe(pv.tag)}_${safe(pv.unit)}`]];
+  }),
+  ...spec.dvs.map(x => [x.field, `${safe(x.title.toLowerCase())}_${safe(x.unit)}`]),
+  ...spec.meas.filter(m => !m.mv).map(m => [m.key, `${safe(m.tag)}_${safe(m.unit)}`]),
+  ...spec.truth_keys.map(k => ["true_" + k, `true_${k}`]),
+];
+document.getElementById("csv").onclick = async () => {
+  const full = await fetch(`/api/history?window=${windowS}&points=0${viewEnd !== null && windowS ? `&end=${viewEnd}` : ""}`).then(r => r.json());
+  setEpoch(full.epoch0);
+  const D = full.data, n = D.t.length;
+  if (!n) return;
+  const notes = new Array(n).fill("");
+  for (const [et, text] of full.events) {
+    let i = D.t.findIndex(v => v >= et); if (i < 0) i = n - 1;
+    notes[i] = notes[i] ? `${notes[i]}; ${text}` : text;
+  }
+  const rows = [["timestamp", "plant_time_s", ...CSV_COLS.map(c => c[1]), "event"].join(",")];
+  for (let i = 0; i < n; i++)
+    rows.push([isoStamp(D.t[i]), D.t[i], ...CSV_COLS.map(c => D[c[0]][i]), notes[i] ? `"${notes[i].replace(/"/g, '""')}"` : ""].join(","));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["﻿" + rows.join("\r\n")], { type: "text/csv;charset=utf-8" }));
+  const f = s => isoStamp(s).replace(/[-: ]/g, "").replace(/^(\d{8})(\d{4})\d*$/, "$1-$2");
+  a.download = `${PFX}_${f(D.t[0])}_to_${f(D.t[n - 1])}.csv`;
+  a.click(); URL.revokeObjectURL(a.href);
+};
+
+buildCol("in"); buildCol("out");
+window.addEventListener("resize", draw);
+const fp = faceplates(document.getElementById("fp"), spec, { stack: true, onWrite: () => setTimeout(load, 400) });
+document.addEventListener("plant-reset", () => { fp.reset(); load(); });
+load();
+setInterval(load, (TM.trend_refresh_s || 1) * 1000);
+document.getElementById("csv").title = `Download every ${spec.hist_every_s} s sample in the period shown, with date and time, as a CSV file`;
+connect(s => fp.update(s));
+</script>
+</body>
+</html>

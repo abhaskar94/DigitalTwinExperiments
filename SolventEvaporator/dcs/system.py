@@ -4,6 +4,7 @@ Generic: everything about the process comes from sim/spec.py and the Plant class
 measurements(), truth()).
 """
 import math
+import sys
 import threading
 import time
 import traceback
@@ -12,9 +13,17 @@ from collections import deque
 from sim import spec as S
 from sim.plant import Plant
 
-SPEEDS = (1, 10, 60, 300)
-HIST_EVERY_S = 2.0
-HIST_ROWS = 60000                    # about 33 h of plant time at 2 s
+# Timing, from the spec's TIMING (defaults suit a process with time constants of minutes)
+_T = getattr(S, "TIMING", {})
+SPEEDS = tuple(_T.get("speeds", (1, 10, 60, 300)))   # times real time; below 1 is slow motion
+STEP_S = float(_T.get("step_s", 1.0))                # plant seconds per Plant.step() call
+HIST_EVERY_S = float(_T.get("hist_every_s", 2.0))    # historian sample interval, plant seconds
+HIST_ROWS = int(_T.get("hist_rows", 60000))          # about 33 h of plant time at 2 s
+LOOP_S = float(_T.get("loop_s", 0.05))               # how often the clock thread wakes, wall seconds
+MAX_OWED_S = float(_T.get("max_owed_s", 600.0))      # plant time it may catch up in one go; more is dropped
+SPARK_S = float(_T.get("spark_window_s", 1800))      # overview sparklines, plant seconds
+STREAM_S = float(_T.get("stream_s", 0.5))            # screens' live stream interval, wall seconds
+OPCUA_PUBLISH_S = float(_T.get("opcua_publish_s", 0.5))   # OPC UA values refreshed this often, wall seconds
 LOG_ROWS = 20000                     # setpoint changes and notes kept for the trends (oldest dropped)
 WATCHDOG_S = 15.0     # Remote falls back to Local when a client that was heartbeating stops for this long (wall seconds)
 
@@ -25,11 +34,21 @@ HIST_COLS = (["t"] + [i["field"] for i in S.MVS + S.DVS] + [m["key"] for m in S.
              + ["true_" + k for k in TRUTH_KEYS])
 
 
+def fine_timer():
+    """On Windows, ask for 1 ms timer resolution if this twin's clock, OPC UA refresh or screen stream is faster than
+    Windows' default 15.6 ms tick: asyncio's sleeps (unlike time.sleep) otherwise wake only on that tick, so a
+    10 ms OPC UA refresh would really be 16 ms. Slow twins leave the timer alone. No effect on other systems."""
+    if sys.platform != "win32" or min(LOOP_S, OPCUA_PUBLISH_S, STREAM_S) >= 0.0156:
+        return False
+    import ctypes
+    return ctypes.windll.winmm.timeBeginPeriod(1) == 0
+
+
 class System:
     def __init__(self, seed=0):
         self.lock = threading.RLock()
         self.seed = seed
-        self.speed = 1
+        self.speed = SPEEDS[0] if 1 not in SPEEDS else 1
         self.paused = False
         self.events = []             # scheduled disturbance changes: (t, field, value, note)
         self.message = ""
@@ -64,7 +83,7 @@ class System:
         owed = 0.0
         last = time.perf_counter()
         while not self._stop:
-            time.sleep(0.05)
+            time.sleep(LOOP_S)
             now = time.perf_counter()
             wall = now - last
             last = now
@@ -73,14 +92,14 @@ class System:
                 if self.paused:
                     owed = 0.0
                     continue
-                owed = min(owed + wall * self.speed, 600.0)
-                steps = int(owed)
-                owed -= steps
+                owed = min(owed + wall * self.speed, MAX_OWED_S)
+                steps = int(owed / STEP_S + 1e-9)
+                owed -= steps * STEP_S
                 try:
                     for _ in range(steps):
                         self._apply_events()
                         before = self.plant.state_note
-                        self.plant.step(1.0)
+                        self.plant.step(STEP_S)
                         if self.plant.state_note != before:
                             self.log.append((self.plant.t, self.plant.state_note or "Back within the equipment's range"))
                         if self.plant.t >= self._next_hist:
@@ -92,7 +111,7 @@ class System:
                     # the plant must keep running unattended: restart it from the starting steady state
                     traceback.print_exc()
                     self._reset_plant()
-                    self.message = f"The simulation failed ({e}) and restarted from the starting steady state."
+                    self.message = f"The simulation failed ({e}) and restarted from the starting state."
                     self.log.append((self.plant.t, "Simulation restarted after an error"))
                     owed = 0.0
 
@@ -115,7 +134,8 @@ class System:
                 raise PermissionError("The setpoints are set on the simulation's screen (Local)")
             if field in SP_FIELDS and source == "hmi" and self.mode == "remote":
                 who = self.client["name"] or "an OPC UA client"
-                raise ValueError(f"{who} sets the {S.TWIN['sp_owner_text']}. Disconnect the client to set them here.")
+                raise ValueError(f"{who} sets the {S.TWIN['sp_owner_text']}. "
+                                 f"Disconnect the client to set {S.TWIN.get('sp_pronoun', 'them')} here.")
             old = self.plant.inputs()[field]
             self.plant.set(field, v)
             by = f" ({self.client['name'] or 'OPC UA'})" if source == "opcua" else ""
@@ -202,10 +222,15 @@ class System:
                     "closed_loop": self.remote_state()["closed_loop"]}
 
     def set_speed(self, speed):
-        if int(speed) not in SPEEDS:
+        try:
+            v = float(speed)
+        except (TypeError, ValueError):
+            v = None
+        match = [s for s in SPEEDS if v is not None and abs(s - v) < 1e-9]
+        if not match:
             raise ValueError(f"Speed must be one of {SPEEDS}")
         with self.lock:
-            self.speed = int(speed)
+            self.speed = match[0]
 
     def set_paused(self, paused):
         with self.lock:
@@ -241,7 +266,7 @@ class System:
         self._next_hist = p.t + HIST_EVERY_S
 
     # ---- what the screens read ----------------------------------------
-    def snapshot(self, spark_window=1800, spark_points=120):
+    def snapshot(self, spark_window=SPARK_S, spark_points=120):
         with self.lock:
             p, m, tr = self.plant, self._meas, self.plant.truth()
             rows = []
@@ -284,4 +309,6 @@ def public_spec():
     """The process description the screens build themselves from (/api/spec)."""
     return {"twin": S.TWIN, "mvs": S.MVS, "dvs": S.DVS, "meas": S.MEAS, "truth_extra": S.TRUTH_EXTRA,
             "scenarios": S.SCENARIOS, "trend_defaults": S.TREND_DEFAULTS, "truth_keys": TRUTH_KEYS,
-            "speeds": SPEEDS, "hist_every_s": HIST_EVERY_S}
+            "speeds": SPEEDS, "hist_every_s": HIST_EVERY_S, "keys": getattr(S, "KEYS", []),
+            "timing": {"step_s": STEP_S, "hist_every_s": HIST_EVERY_S, "spark_window_s": SPARK_S, "stream_s": STREAM_S,
+                       "opcua_publish_s": OPCUA_PUBLISH_S, **{k: v for k, v in _T.items() if k.startswith("trend_")}}}

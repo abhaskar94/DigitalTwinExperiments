@@ -34,7 +34,7 @@
     </section>
 
     <section class="card" aria-labelledby="cqa-h">
-      <header><h2 id="cqa-h">Measurements</h2><span class="hint">last 30 min</span>
+      <header><h2 id="cqa-h">Measurements</h2><span class="hint" id="cqa-span"></span>
         <a class="right btn small" href="/trends">Trends</a></header>
       <div class="body" id="cqas"></div>
     </section>
@@ -42,9 +42,9 @@
 </main>
 
 <script type="module">
-import { buildHeader, connect, post, fmt, tod, loadSpec } from "/hmi/common.js";
+import { buildHeader, connect, post, fmt, tod, loadSpec, spanText } from "/hmi/common.js";
 import { processSVG, updateProcess } from "/hmi/process.js";
-import { sparkline } from "/hmi/chart.js";
+import { sparkline, aroundCentre } from "/hmi/chart.js";
 import { faceplates } from "/hmi/faceplates.js";
 
 const spec = await loadSpec();
@@ -77,7 +77,7 @@ function updateModes(s) {
   set("owner-sub", remote ? "over OPC UA" : r.hold_here ? "clients read only" : "until a client connects");
   document.getElementById("owner").classList.toggle("client", remote);
   ownerAction = remote || !r.hold_here ? "take" : "release";
-  ownerBtn.textContent = remote ? "Disconnect client" : r.hold_here ? "Allow a client" : "Keep them here";
+  ownerBtn.textContent = remote ? "Disconnect client" : r.hold_here ? "Allow a client" : `Keep ${spec.twin.sp_pronoun || "them"} here`;
   ownerBtn.title = remote ? `Disconnect the OPC UA client and set the ${what} here`
     : r.hold_here ? `The next OPC UA client that connects takes the ${what}`
     : `Keep the ${what} on this screen; a client that connects can only read`;
@@ -108,16 +108,67 @@ function updateSim(s) {
 
 // ---- key measurements ---------------------------------------------------
 const cqaEl = document.getElementById("cqas"), PANEL = spec.meas.filter(m => m.panel);
+const SPARK = spanText((spec.timing || {}).spark_window_s || 1800);
+document.getElementById("cqa-span").textContent = "last " + SPARK;
 cqaEl.innerHTML = PANEL.map(c => `<div class="cqa" data-k="${c.key}">
   <div class="info"><div class="nm">${c.title}<span class="tg">${c.tag}</span></div>
     <div><span class="val num"></span></div></div>
-  <canvas aria-label="${c.title}, last 30 minutes"></canvas></div>`).join("");
+  <canvas aria-label="${c.title}, last ${SPARK}"></canvas></div>`).join("");
 function updateMeas(s) {
   for (const c of PANEL) {
     const el = cqaEl.querySelector(`[data-k="${c.key}"]`);
     el.querySelector(".val").innerHTML = `${fmt(s.meas[c.key], c.d)}<small>${c.unit}</small>`;
-    sparkline(el.querySelector("canvas"), s.spark[c.key] || []);
+    const ys = s.spark[c.key] || [];
+    sparkline(el.querySelector("canvas"), c.wrap ? aroundCentre(ys, c.wrap)[0] : ys);
   }
+}
+
+// ---- keyboard and hand controls (spec.keys): hold to apply, or press for a one-off action ----------
+const KEYS = spec.keys || [];
+if (KEYS.length) {
+  const box = document.createElement("div");
+  box.className = "body keys-body";
+  box.innerHTML = `<div class="group-title">Hand controls <span class="kbd-note">keyboard too, when no field is selected</span></div>
+    <div class="keys">${KEYS.map(k => `<button class="btn small" type="button" data-key="${k.id}" title="${k.title}">${k.label}
+      <kbd>${k.shift ? "Shift+" : ""}${k.hint}</kbd></button>`).join("")}</div><p class="note" id="keys-note"></p>`;
+  document.getElementById("fp").after(box);
+  const note = document.getElementById("keys-note"), held = new Set();
+  let sayTimer;
+  const say = (t, err) => {
+    note.textContent = t; note.className = "note" + (err ? " err" : "");
+    clearTimeout(sayTimer); if (t) sayTimer = setTimeout(() => say(""), 6000);   // a refusal clears itself
+  };
+  async function act(k, down) {
+    try {
+      if (k.kind === "hold") await post("/api/write", { field: k.field, value: down ? k.down : k.up });
+      else if (down) await post("/api/scenario", { name: k.name });
+      say("");
+    } catch (e) { say(e.message, true); }
+  }
+  const press = k => { if (k.kind === "hold") { if (held.has(k.id)) return; held.add(k.id); } act(k, true); };
+  const release = k => { if (k.kind === "hold" && held.delete(k.id)) act(k, false); };
+  const releaseAll = () => KEYS.forEach(release);
+  box.querySelectorAll("[data-key]").forEach(b => {
+    const k = KEYS.find(x => x.id === b.dataset.key);
+    if (k.kind === "hold") {
+      b.addEventListener("pointerdown", e => { e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch { /* pen or synthetic */ } press(k); });
+      for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(ev, () => release(k));
+      b.addEventListener("keydown", e => { if ((e.key === " " || e.key === "Enter") && !e.repeat) { e.preventDefault(); press(k); } });
+      b.addEventListener("keyup", e => { if (e.key === " " || e.key === "Enter") release(k); });
+    } else b.addEventListener("click", () => press(k));
+  });
+  const typing = () => { const a = document.activeElement; return a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA"); };
+  const match = e => KEYS.find(k => k.key === e.key && !!k.shift === e.shiftKey);
+  document.addEventListener("keydown", e => {
+    if (typing() || e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
+    const k = match(e); if (!k) return;
+    e.preventDefault();
+    if (k.kind === "hold") KEYS.filter(x => x.kind === "hold" && x.id !== k.id).forEach(release);   // one direction at a time
+    press(k);
+  });
+  document.addEventListener("keyup", e => { KEYS.filter(k => k.kind === "hold" && k.key === e.key).forEach(release); });
+  window.addEventListener("blur", releaseAll);                       // never leave a key held when the window loses focus
+  document.addEventListener("visibilitychange", releaseAll);
 }
 
 document.addEventListener("plant-reset", () => fp.reset());

@@ -10,11 +10,11 @@ export function faceplates(root, spec, { stack = false, onWrite = () => {} } = {
   const what = spec.twin.sp_owner_text;
   root.innerHTML = `<div class="fp-held${stack ? " stack" : ""}" hidden><span class="who"></span>
       <button class="btn small" type="button" title="Disconnect the OPC UA client and set the ${what} here">Disconnect client</button></div>
-    <div data-g="equip"></div><div class="group-title">Feed and utilities (disturbances)</div><div data-g="dist"></div>
+    <div data-g="equip"></div><div class="group-title">${spec.twin.dist_group_text || "Feed and utilities (disturbances)"}</div><div data-g="dist"></div>
     <div class="fp-status" role="status" aria-live="polite"></div>`;
   const status = root.querySelector(".fp-status"), heldBar = root.querySelector(".fp-held");
   heldBar.querySelector("button").onclick = async () => {
-    try { await post("/api/take-back"); say(`Client disconnected. The ${what} are set here.`, "ok"); }
+    try { await post("/api/take-back"); say(`Client disconnected. The ${what} ${spec.twin.sp_pronoun === "it" ? "is" : "are"} set here.`, "ok"); }
     catch (err) { say(err.message, "err"); }
   };
   const rows = FP.map(f => ({ ...f }));

@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulation · Overview</title>
+<script>document.documentElement.dataset.theme=(()=>{try{return localStorage.getItem("hmi-theme")||"dark"}catch(e){return "dark"}})()</script>
+<link rel="stylesheet" href="/hmi/style.css">
+</head>
+<body class="fit">
+<header class="top" id="top"></header>
+<main class="fit">
+  <section class="card process" id="process" aria-label="Process graphic"></section>
+
+  <div class="row3">
+    <section class="card" aria-labelledby="fp-h">
+      <header><h2 id="fp-h">Inputs</h2><span class="hint">Type a value, Enter to apply, Esc to cancel</span></header>
+      <div class="body" id="fp"></div>
+    </section>
+
+    <section class="card" aria-labelledby="mode-h">
+      <header><h2 id="mode-h">OPC UA server</h2></header>
+      <div class="body">
+        <p class="ep num" id="opc-ep"></p>
+        <div class="owner" id="owner">
+          <div class="owner-l"><span class="k">Set by</span><b id="owner-who">—</b><span class="sub" id="owner-sub"></span></div>
+          <button class="btn small" id="owner-btn" type="button"></button>
+        </div>
+        <p class="note" id="mode-note"></p>
+        <div class="group-title">Disturbance scenarios</div>
+        <div class="scn" id="scn"></div>
+        <p class="note" id="scn-note">No scenario running.</p>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="cqa-h">
+      <header><h2 id="cqa-h">Measurements</h2><span class="hint" id="cqa-span"></span>
+        <a class="right btn small" href="/trends">Trends</a></header>
+      <div class="body" id="cqas"></div>
+    </section>
+  </div>
+</main>
+
+<script type="module">
+import { buildHeader, connect, post, fmt, tod, loadSpec, spanText } from "/hmi/common.js";
+import { processSVG, updateProcess } from "/hmi/process.js";
+import { sparkline, aroundCentre } from "/hmi/chart.js";
+import { faceplates } from "/hmi/faceplates.js";
+
+const spec = await loadSpec();
+document.title = `${spec.twin.title} · Overview`;
+buildHeader("overview", spec);
+document.getElementById("process").innerHTML = processSVG(spec);
+const what = spec.twin.sp_owner_text;
+
+// ---- setpoint rows ----------------------------------------------------
+const fp = faceplates(document.getElementById("fp"), spec);
+let focusBound = false;
+function bindFocus() {
+  document.querySelectorAll("[data-focus]").forEach(g => g.addEventListener("click", () => {
+    const i = document.getElementById("o-" + g.dataset.focus); if (!i || i.disabled) return; i.focus(); i.select();
+  }));
+  focusBound = true;
+}
+
+// ---- OPC UA: who sets the setpoints --------------------------------------
+const ownerBtn = document.getElementById("owner-btn"), modeNote = document.getElementById("mode-note");
+let ownerAction = null, modeErr = "";
+ownerBtn.onclick = async () => {
+  try { modeErr = ""; await post(ownerAction === "take" ? "/api/take-back" : "/api/release"); }
+  catch (e) { modeErr = e.message; }
+};
+function updateModes(s) {
+  const r = s.remote || {}, who = r.client || "OPC UA client", remote = s.mode === "remote";
+  const set = (id, t) => { document.getElementById(id).textContent = t; };
+  set("owner-who", remote ? `${who}${r.closed_loop ? ", controller on" : ""}` : "This screen");
+  set("owner-sub", remote ? "over OPC UA" : r.hold_here ? "clients read only" : "until a client connects");
+  document.getElementById("owner").classList.toggle("client", remote);
+  ownerAction = remote || !r.hold_here ? "take" : "release";
+  ownerBtn.textContent = remote ? "Disconnect client" : r.hold_here ? "Allow a client" : `Keep ${spec.twin.sp_pronoun || "them"} here`;
+  ownerBtn.title = remote ? `Disconnect the OPC UA client and set the ${what} here`
+    : r.hold_here ? `The next OPC UA client that connects takes the ${what}`
+    : `Keep the ${what} on this screen; a client that connects can only read`;
+  ownerBtn.classList.toggle("danger", remote);
+  const ep = document.getElementById("opc-ep");
+  ep.textContent = r.endpoint ? r.endpoint + (r.secure ? " · encrypted, login" : "") : "Server off";
+  ep.title = r.endpoint ? `OPC UA server endpoint${r.secure ? ": signed and encrypted, username and password required" : ": no security"}` : "";
+  const n = r.connections || 0;
+  const conn = !r.endpoint ? "" : n === 0 ? "No client connected." : !remote && r.active ? `${who} connected, reading only.`
+    : `${n} client connection${n > 1 ? "s" : ""}.`;
+  modeNote.className = "note" + (modeErr ? " err" : r.note && !remote ? " warn" : "");
+  modeNote.textContent = modeErr || [!remote && r.note, conn].filter(Boolean).join(" ");
+}
+
+// ---- scenarios --------------------------------------------------------
+document.getElementById("scn").innerHTML = spec.scenarios.map(x =>
+  `<button class="btn" data-scn="${x.name}" title="${x.title}">${x.label}</button>`).join("") +
+  `<button class="btn" data-scn="cancel" id="scn-cancel" title="Cancel the scenario steps still to come (the plant keeps its current values)">Cancel</button>`;
+document.querySelectorAll("[data-scn]").forEach(b => b.onclick = async () => {
+  try { await post("/api/scenario", { name: b.dataset.scn }); } catch (e) { document.getElementById("scn-note").textContent = e.message; }
+});
+function updateSim(s) {
+  const n = document.getElementById("scn-note");
+  if (s.next_event) n.textContent = `${s.message ? s.message + ". " : ""}Next: ${s.next_event.note.toLowerCase()} at ${tod(s.next_event.t)}.`;
+  else n.textContent = s.message ? `Last: ${s.message.toLowerCase()}.` : "No scenario running.";
+  document.getElementById("scn-cancel").disabled = !s.events_pending;
+}
+
+// ---- key measurements ---------------------------------------------------
+const cqaEl = document.getElementById("cqas"), PANEL = spec.meas.filter(m => m.panel);
+const SPARK = spanText((spec.timing || {}).spark_window_s || 1800);
+document.getElementById("cqa-span").textContent = "last " + SPARK;
+cqaEl.innerHTML = PANEL.map(c => `<div class="cqa" data-k="${c.key}">
+  <div class="info"><div class="nm">${c.title}<span class="tg">${c.tag}</span></div>
+    <div><span class="val num"></span></div></div>
+  <canvas aria-label="${c.title}, last ${SPARK}"></canvas></div>`).join("");
+function updateMeas(s) {
+  for (const c of PANEL) {
+    const el = cqaEl.querySelector(`[data-k="${c.key}"]`);
+    el.querySelector(".val").innerHTML = `${fmt(s.meas[c.key], c.d)}<small>${c.unit}</small>`;
+    const ys = s.spark[c.key] || [];
+    sparkline(el.querySelector("canvas"), c.wrap ? aroundCentre(ys, c.wrap)[0] : ys);
+  }
+}
+
+// ---- keyboard and hand controls (spec.keys): hold to apply, or press for a one-off action ----------
+const KEYS = spec.keys || [];
+if (KEYS.length) {
+  const box = document.createElement("div");
+  box.className = "body keys-body";
+  box.innerHTML = `<div class="group-title">Hand controls <span class="kbd-note">keyboard too, when no field is selected</span></div>
+    <div class="keys">${KEYS.map(k => `<button class="btn small" type="button" data-key="${k.id}" title="${k.title}">${k.label}
+      <kbd>${k.shift ? "Shift+" : ""}${k.hint}</kbd></button>`).join("")}</div><p class="note" id="keys-note"></p>`;
+  document.getElementById("fp").after(box);
+  const note = document.getElementById("keys-note"), held = new Set();
+  let sayTimer;
+  const say = (t, err) => {
+    note.textContent = t; note.className = "note" + (err ? " err" : "");
+    clearTimeout(sayTimer); if (t) sayTimer = setTimeout(() => say(""), 6000);   // a refusal clears itself
+  };
+  async function act(k, down) {
+    try {
+      if (k.kind === "hold") await post("/api/write", { field: k.field, value: down ? k.down : k.up });
+      else if (down) await post("/api/scenario", { name: k.name });
+      say("");
+    } catch (e) { say(e.message, true); }
+  }
+  const press = k => { if (k.kind === "hold") { if (held.has(k.id)) return; held.add(k.id); } act(k, true); };
+  const release = k => { if (k.kind === "hold" && held.delete(k.id)) act(k, false); };
+  const releaseAll = () => KEYS.forEach(release);
+  box.querySelectorAll("[data-key]").forEach(b => {
+    const k = KEYS.find(x => x.id === b.dataset.key);
+    if (k.kind === "hold") {
+      b.addEventListener("pointerdown", e => { e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch { /* pen or synthetic */ } press(k); });
+      for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(ev, () => release(k));
+      b.addEventListener("keydown", e => { if ((e.key === " " || e.key === "Enter") && !e.repeat) { e.preventDefault(); press(k); } });
+      b.addEventListener("keyup", e => { if (e.key === " " || e.key === "Enter") release(k); });
+    } else b.addEventListener("click", () => press(k));
+  });
+  const typing = () => { const a = document.activeElement; return a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA"); };
+  const match = e => KEYS.find(k => k.key === e.key && !!k.shift === e.shiftKey);
+  document.addEventListener("keydown", e => {
+    if (typing() || e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
+    const k = match(e); if (!k) return;
+    e.preventDefault();
+    if (k.kind === "hold") KEYS.filter(x => x.kind === "hold" && x.id !== k.id).forEach(release);   // one direction at a time
+    press(k);
+  });
+  document.addEventListener("keyup", e => { KEYS.filter(k => k.kind === "hold" && k.key === e.key).forEach(release); });
+  window.addEventListener("blur", releaseAll);                       // never leave a key held when the window loses focus
+  document.addEventListener("visibilitychange", releaseAll);
+}
+
+document.addEventListener("plant-reset", () => fp.reset());
+connect(s => {
+  fp.update(s); if (!focusBound) bindFocus();
+  updateProcess(s, spec); updateModes(s); updateSim(s); updateMeas(s);
+});
+</script>
+</body>
+</html>

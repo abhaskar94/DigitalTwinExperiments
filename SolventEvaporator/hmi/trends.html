@@ -41,7 +41,7 @@
 </main>
 
 <script type="module">
-import { buildHeader, connect, fmt, setEpoch, dayTime, tod, isoStamp, loadSpec } from "/hmi/common.js";
+import { buildHeader, connect, fmt, setEpoch, dayTime, tod, isoStamp, loadSpec, spanText } from "/hmi/common.js";
 import { lineChart, SERIES } from "/hmi/chart.js";
 import { faceplates } from "/hmi/faceplates.js";
 
@@ -50,8 +50,9 @@ document.title = `${spec.twin.title} · Trends`;
 buildHeader("trends", spec);
 const PFX = spec.twin.hist_prefix;
 const MAX = 5;
-const WINDOWS = [[600, "10 min"], [1800, "30 min"], [3600, "1 h"], [4 * 3600, "4 h"], [12 * 3600, "12 h"], [0, "All"]];
-let windowS = +(localStorage.getItem(PFX + "-window") ?? 600), data = null, hoverT = null;
+const TM = spec.timing || {};
+const WINDOWS = TM.trend_windows || [[600, "10 min"], [1800, "30 min"], [3600, "1 h"], [4 * 3600, "4 h"], [12 * 3600, "12 h"], [0, "All"]];
+let windowS = +(localStorage.getItem(PFX + "-window") ?? (TM.trend_default_s || 600)), data = null, hoverT = null;
 let viewEnd = null;            // null = live (follow the newest data); otherwise the plant time at the right edge
 const showTruth = document.getElementById("truth");
 
@@ -64,7 +65,7 @@ for (const m of spec.mvs) TRENDS[m.field] = { col: "in", title: m.title, tag: m.
 for (const x of spec.dvs) TRENDS[x.field] = { col: "in", title: x.title, tag: "disturbance", unit: x.unit, d: x.d, minSpan: span(x.lo, x.hi),
   series: [{ k: x.field, label: x.short, c: 1 }] };
 for (const m of spec.meas.filter(m => !m.mv)) TRENDS[m.key] = { col: "out", title: m.title, tag: m.tag, unit: m.unit, d: m.d, minSpan: span(m.lo, m.hi),
-  series: [{ k: m.key, label: "Measured", c: 0 }, { k: "true_" + m.truth, label: "True", c: 0, truth: true }] };
+  wrap: m.wrap, series: [{ k: m.key, label: "Measured", c: 0 }, { k: "true_" + m.truth, label: "True", c: 0, truth: true }] };
 for (const x of spec.truth_extra) TRENDS["true_" + x.key] = { col: "out", title: x.title, tag: "model", unit: x.unit, d: x.d, minSpan: span(x.lo, x.hi),
   series: [{ k: "true_" + x.key, label: "True", c: 2 }] };
 const COLS = {
@@ -166,7 +167,8 @@ function draw() {
     ch.geo = lineChart(ch.canvas, {
       t, hoverT, limits: ch.limits, minSpan: ch.minSpan, events: data.events, eventLabels: ch.first,
       xLabels: ch.last, x0, x1: xEnd,
-      series: ss.map(s => ({ label: s.label, y: D[s.k], color: SERIES[s.c], dash: s.truth ? [2, 3] : s.dash, width: s.truth ? 1.5 : 2 })),
+      series: ss.map(s => ({ label: s.label, y: D[s.k], color: SERIES[s.c], dash: s.truth ? [2, 3] : s.dash, width: s.truth ? 1.5 : 2,
+        wrap: ch.wrap })),
     });
     const hov = ch.geo && ch.geo.idx !== null, i = hov ? ch.geo.idx : t.length - 1;
     ch.legend.innerHTML = ss.map(s => `<span><span class="sw" style="background:${SERIES[s.c]};${s.truth || s.dash ? "height:0;border-top:2px dashed " + SERIES[s.c] + ";background:none" : ""}"></span>${s.label}<span class="lv">${i >= 0 ? fmt(D[s.k][i], ch.d) : "—"}</span></span>`).join("")
@@ -192,7 +194,6 @@ function draw() {
 }
 
 const win = document.getElementById("win");
-const spanText = s => s < 3600 ? `${+(s / 60).toFixed(s < 600 ? 1 : 0)} min` : `${+(s / 3600).toFixed(s < 36000 ? 1 : 0)} h`;
 function renderWin() {
   win.innerHTML = WINDOWS.map(([v, l]) => `<button data-v="${v}" class="${v === windowS ? "on" : ""}" aria-pressed="${v === windowS}">${l}</button>`).join("");
   const span = windowS || (data ? data.t_end - data.t_first : 0);
@@ -211,12 +212,12 @@ let drag = null, pending = false;
 function setEnd(e) {
   if (!data || !windowS) return;
   e = Math.max(e, Math.min(data.t_first + windowS, data.t_end));     // stop when the oldest data reaches the left edge
-  viewEnd = e >= data.t_end - 0.5 ? null : e;                         // reaching now returns to live
+  viewEnd = e >= data.t_end - Math.min(0.5, spec.hist_every_s) ? null : e;   // reaching now returns to live
   if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; load(); }); }
 }
 const pan = dt => setEnd((viewEnd ?? data.t_end) + dt);
 // zoom: change the time shown, keeping the moment under the mouse in place (the right edge when live)
-const MIN_SPAN = 60;
+const MIN_SPAN = TM.trend_min_span_s || 60;
 function zoom(f, anchor) {
   if (!data) return;
   const total = Math.max(MIN_SPAN, data.t_end - data.t_first);
@@ -225,7 +226,7 @@ function zoom(f, anchor) {
   if (next >= total && f > 1) { windowS = 0; viewEnd = null; }          // everything fits: same as "All"
   else {
     const a = viewEnd === null || anchor === null ? end : anchor;
-    windowS = Math.round(next);
+    windowS = next >= 10 ? Math.round(next) : +next.toFixed(1);
     setEnd(a + (end - a) * (next / span));
   }
   localStorage.setItem(PFX + "-window", windowS);
@@ -247,7 +248,7 @@ async function load() {
   draw();
 }
 
-// CSV: every stored sample (2 s of plant time) in the chosen window. Date and time first; setpoint changes
+// CSV: every stored sample (spec.hist_every_s of plant time) in the chosen window. Date and time first; setpoint changes
 // and scenario steps in the last column, on the first sample at or after they happened.
 const safe = t => t.replace("°C", "C").replace("%", "pct").replace(/[^A-Za-z0-9]+/g, "_").replace(/_+$/, "");
 const CSV_COLS = [
@@ -284,7 +285,8 @@ window.addEventListener("resize", draw);
 const fp = faceplates(document.getElementById("fp"), spec, { stack: true, onWrite: () => setTimeout(load, 400) });
 document.addEventListener("plant-reset", () => { fp.reset(); load(); });
 load();
-setInterval(load, 1000);
+setInterval(load, (TM.trend_refresh_s || 1) * 1000);
+document.getElementById("csv").title = `Download every ${spec.hist_every_s} s sample in the period shown, with date and time, as a CSV file`;
 connect(s => fp.update(s));
 </script>
 </body>

@@ -20,6 +20,15 @@ function fit(canvas) {
   return [ctx, r.width, r.height];
 }
 
+// A wrapping value (an angle, wrap = 360): move each value by whole turns to lie within half a turn of the middle of
+// where the series spends its time (to the nearest quarter turn), so it draws as one line. Returns [values, centre].
+export function aroundCentre(ys, W) {
+  let sx = 0, sy = 0;
+  for (const v of ys) if (isFinite(v)) { sx += Math.cos(v / W * 2 * Math.PI); sy += Math.sin(v / W * 2 * Math.PI); }
+  const q = W / 4, c = Math.round(Math.atan2(sy, sx) / (2 * Math.PI) * W / q) * q;
+  return [ys.map(v => isFinite(v) ? c + ((((v - c + W / 2) % W) + W) % W) - W / 2 : v), c];
+}
+
 export function sparkline(canvas, ys, { lo = null, hi = null, target = null, status = "ok" } = {}) {
   colours();
   const [ctx, w, h] = fit(canvas);
@@ -57,6 +66,16 @@ export function lineChart(canvas, opts) {
   const xLabels = opts.xLabels !== false;
   const L = 52, R = 12, T = 8, B = xLabels ? 22 : 6, pw = w - L - R, ph = h - T - B;
   if (t.length < 2) { ctx.fillStyle = AXIS; ctx.font = "13px Segoe UI"; ctx.fillText("Collecting data…", L + 10, T + 24); return null; }
+  // A wrapping value (an angle): draw it round the middle of where it spends the window, so a pendulum hanging at
+  // about ±180° shows as one line near 180°, not as dots at both edges. The axis labels are wrapped back.
+  const W = (opts.series.find(s => s.wrap) || {}).wrap;
+  let label = v => v;
+  if (W) {
+    const [, c] = aroundCentre(opts.series.filter(s => s.wrap).flatMap(s => s.y), W);
+    const near = v => c + ((((v - c + W / 2) % W) + W) % W) - W / 2;
+    opts = { ...opts, series: opts.series.map(s => s.wrap ? { ...s, y: s.y.map(v => isFinite(v) ? near(v) : v) } : s) };
+    label = v => { const r = ((((v + W / 2) % W) + W) % W) - W / 2; return Math.abs(r + W / 2) < 1e-9 ? W / 2 : r; };
+  }
   let mn = Infinity, mx = -Infinity;
   for (const s of opts.series) for (const v of s.y) if (isFinite(v)) { mn = Math.min(mn, v); mx = Math.max(mx, v); }
   for (const l of opts.limits || []) { mn = Math.min(mn, l.y); mx = Math.max(mx, l.y); }
@@ -69,10 +88,10 @@ export function lineChart(canvas, opts) {
   const dec = Math.max(0, -Math.floor(Math.log10(yt.step)) + (yt.step % 1 && (yt.step * 10 ** -Math.floor(Math.log10(yt.step))) % 1 ? 1 : 0));
   for (const v of yt.ticks) {
     ctx.strokeStyle = GRID; ctx.beginPath(); ctx.moveTo(L, Y(v)); ctx.lineTo(L + pw, Y(v)); ctx.stroke();
-    ctx.fillStyle = AXIS; ctx.textAlign = "right"; ctx.fillText(v.toFixed(dec), L - 8, Y(v) + 4);
+    ctx.fillStyle = AXIS; ctx.textAlign = "right"; ctx.fillText(label(v).toFixed(dec), L - 8, Y(v) + 4);
   }
   const xs = niceTicks(t0, t1, Math.max(2, Math.floor(pw / 110)));
-  const steps = [60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 21600, 43200];
+  const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 21600, 43200];
   const xstep = steps.find(s => s >= (t1 - t0) / Math.max(2, Math.floor(pw / 80))) || 86400;
   ctx.textAlign = "center";
   // ticks fall on round times of day of the plant clock (local time); midnight ticks show the date
@@ -80,7 +99,8 @@ export function lineChart(canvas, opts) {
   for (let v = Math.ceil((t0 + off) / xstep) * xstep - off; v <= t1; v += xstep) {
     ctx.strokeStyle = GRID; ctx.beginPath(); ctx.moveTo(X(v), T); ctx.lineTo(X(v), T + ph); ctx.stroke();
     if (!xLabels) continue;
-    let lab = e0 === null ? clock(v).slice(0, 5) : tod(v, false);
+    let lab = e0 === null ? clock(v).slice(0, xstep < 60 ? 8 : 5) : tod(v, xstep < 60);
+    if (xstep < 1) lab += "." + String(Math.round(((v + off) % 1 + 1) % 1 * 10));
     if (e0 !== null && lab === "00:00") { const d = new Date((e0 + v) * 1000); lab = d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }); }
     ctx.fillStyle = AXIS; ctx.fillText(lab, X(v), h - 5);
   }
@@ -106,8 +126,12 @@ export function lineChart(canvas, opts) {
   ctx.lineJoin = "round";
   for (const s of opts.series) {
     ctx.setLineDash(s.dash || []); ctx.strokeStyle = s.color; ctx.lineWidth = s.width || 2;
-    ctx.beginPath(); let on = false;
-    s.y.forEach((v, i) => { if (!isFinite(v)) { on = false; return; } on ? ctx.lineTo(X(t[i]), Y(v)) : ctx.moveTo(X(t[i]), Y(v)); on = true; });
+    ctx.beginPath(); let on = false, prev = null;
+    s.y.forEach((v, i) => {
+      if (!isFinite(v)) { on = false; return; }
+      if (s.wrap && prev !== null && Math.abs(v - prev) > s.wrap / 2) on = false;   // an angle wrapping round: no line across
+      on ? ctx.lineTo(X(t[i]), Y(v)) : ctx.moveTo(X(t[i]), Y(v)); on = true; prev = v;
+    });
     ctx.stroke();
   }
   ctx.setLineDash([]);
