@@ -8,6 +8,7 @@ language, can read the twin and write its setpoints over that server, the same w
 | Twin | Process | Model from | Screens / OPC UA ports |
 |---|---|---|---|
 | [FlowReactorControl](FlowReactorControl/) | Coil flow reactor in a heated bath, with feed pump, bath and inline FTIR (Fourier-transform infrared) analyser | Van de Vusse (1964) reaction scheme, Klatt & Engell (1998) parameters | 8810 / 4840 |
+| [SolventEvaporator](SolventEvaporator/) | Forced-circulation evaporator under vacuum concentrating an API (active pharmaceutical ingredient) solution: steam-heated exchanger, separator, condenser. A near-linear 3 × 3 baseline for linear MPC (model predictive control) | Newell & Lee (1989) | 8830 / 4850 |
 
 ## What every twin has
 
